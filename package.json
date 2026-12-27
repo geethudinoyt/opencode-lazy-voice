@@ -1,0 +1,52 @@
+{
+  "name": "opencode-lazy-voice",
+  "version": "4.0.0",
+  "description": "Lazy — Jarvis-style voice copilot for OpenCode Desktop: one Call button, built-in Hex dictation, animated orb + chat HUD, Auto/Manual replies with Play buttons under each answer, Lazy chat panel, per-session local voices (Piper / SAPI).",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "voice",
+    "voice-call",
+    "jarvis",
+    "handsfree",
+    "dictation",
+    "hex",
+    "tts",
+    "text-to-speech",
+    "piper",
+    "speech",
+    "local-first"
+  ],
+  "license": "MIT",
+  "author": "geethudinoyt",
+  "homepage": "https://geethudinoyt.github.io/opencode-lazy-voice/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/geethudinoyt/opencode-lazy-voice.git"
+  },
+  "bugs": {
+    "url": "https://github.com/geethudinoyt/opencode-lazy-voice/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "lazy": "./runtime/bin/voice.mjs"
+  },
+  "exports": {
+    ".": "./server/index.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "server",
+    "gui",
+    "runtime",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
