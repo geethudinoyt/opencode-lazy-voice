@@ -32,7 +32,7 @@
     "node": ">=18"
   },
   "bin": {
-    "lazy": "./runtime/bin/voice.mjs"
+    "lazy": "runtime/bin/voice.mjs"
   },
   "exports": {
     ".": "./server/index.ts",
