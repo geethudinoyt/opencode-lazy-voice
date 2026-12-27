@@ -2,10 +2,11 @@
 
 ## 4.2.1 — Fix: Lazy button/pills never appeared in OpenCode Desktop
 
-- **Root cause:** the GUI plugin called `setInterval(animTick, 50)` during setup. OpenCode Desktop's plugin runtime (Rune) does not provide browser/Node timer globals, so setup threw `ReferenceError: setInterval is not defined` after registering contributions, and the host withdrew them — leaving no Call/Auto/Voice pills, no HUD, no Lazy panel and no Lazy commands, even though the server half loaded and `/api/plugin` reported the plugin active. The mocked test host (Node) supplied `setInterval`, which hid the bug.
-- **Fix:** the 20 fps animation loop now runs on the documented cooperative task clock (`task.spawn` + `await task.wait(0.05)`) and stops via `state.disposed` on dispose; `clearInterval` removed.
-- **Guard:** static test asserts `init.ts` contains no `setInterval`/`clearInterval`/`setTimeout`/`clearTimeout` calls and uses `await task.wait(0.05)`.
-- **After updating:** reload **Lazy** in OpenCode Desktop (Settings → Extensions → Plugins → Reload), or fully quit and relaunch Desktop once. The **Call**, reply-mode and voice pills appear above the session composer (inside a session), the **Lazy** side panel opens from the palette command **Lazy: Open Lazy chat**, and `Mod+Alt+L` toggles Lazy mode.
+- **Root cause:** `ctx.AddPanel({ ..., mobile: "tab" })` used the wrong shape for `PanelMobileView`. The real OpenCode Desktop host rejected setup with `PanelSpec: invalid type: string "tab", expected struct PanelMobileView` (verified with `opencode-desktop --plugin-dir` / `--plugin-index`, where the plugin showed state **Failed**). Because setup aborted at the panel registration, the host withdrew the pills, HUD, commands and slash commands too — the server half still loaded and `/api/plugin` reported the plugin active, so the missing button looked mysterious. Our mocked test host accepted any value for `mobile` and hid the bug.
+- **Fix:** `mobile: { kind: "tab", title: "Lazy", icon: "lazy-orb", order: 20 }`. Also moved the 20 fps animation loop from `setInterval` to the documented cooperative `task.spawn` + `await task.wait(0.05)` clock (cleaner teardown via `state.disposed`).
+- **Guard:** the manifest/contract test now asserts `init.ts` contains no timer globals, uses `await task.wait(0.05)`, and that the panel's `mobile` value is an object with `kind: "tab"`.
+- **Real-host verification:** launched the real Desktop binary against the plugin with `--plugin-dir ... --plugin-index`; the plugin now loads as **On/Active** and registers its 3 composer pills, 2 slots, panel, menu item and 10 commands (see the 4.2.1 verification notes).
+- **After updating:** reload **Lazy** in OpenCode Desktop (Settings → Extensions → Plugins → Reload), or fully quit and relaunch Desktop once. The **Call**, reply-mode and voice pills appear above the session composer (inside a session), the **Lazy** side panel opens from the palette command **Lazy: Open Lazy chat** or the **+** tab menu, and `Mod+Alt+L` toggles Lazy mode.
 
 ## 4.2.0 — Full OpenCode control, confirmations, memory, presence
 

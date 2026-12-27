@@ -3974,7 +3974,7 @@ export default plugin.defineWindow((ctx) => {
     icon: "lazy-orb",
     order: 20,
     width: 380,
-    mobile: "tab",
+    mobile: { kind: "tab", title: "Lazy", icon: "lazy-orb", order: 20 },
     render: function (view, props) {
       const v = changed.Version();
       const tv = tick.Version();
