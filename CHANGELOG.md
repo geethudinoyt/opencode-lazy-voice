@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.2.0 — Full OpenCode control, confirmations, memory, presence
+
+### New
+- **OpenCode control by voice and `/lazy`:** switch models (`Composer.SetModel` + `Models.List`; “switch to Claude Sonnet model”, “list models”, `/lazy model <name>`); switch agent modes Build / Plan / General / Explore (`Composer.SetAgent`; “plan mode”, “what mode am I in”); browse folders, search files and create folders through new daemon endpoints (`GET /fs/list`, `GET /fs/search`, `POST /fs/mkdir`); attach files with `Composer.AttachFile` (“attach src/daemon.mjs to the prompt”, “attach number six” after a listing/search); switch sessions (`Tabs.Open`; “switch to the AnyOS session”), create sessions (`POST /api/session`; “start a new session called Lab Notes”) and create a new project folder + session (“create a new project called Blank Lab” → asks for the folder → mkdir + session + open). Lazy mode follows session switches/new sessions/projects and keeps listening there.
+- **Queue & guarded cancel:** “what's in the queue” lists OpenCode's inbox; “remove the last queued task” asks **confirm** before `DELETE /api/session/{id}/inbox/{itemId}`; “cancel the agent” / “stop the agent” asks for **“confirm cancel”** before `POST /api/session/{id}/interrupt` (`prompt.stop` only as fallback after confirmation). Any other reply cancels the request. Lazy still never interrupts or steers on its own.
+- **Multi-turn clarifications:** vague commands (“do that”, “handle it”, bare “goal” / “task”) trigger one follow-up question and are not queued until answered; missing project paths are asked for. Plain “confirm”/“no” without a pending dialog are answered, never sent to the agent.
+- **Cross-session memory** via the plugin `Store` (`lazy.memory.v2`): preferred voice (remembered when cycling/choosing voice and re-applied to new Lazy sessions without an override), recent goals (title/text/session/time), remembered projects (directory/title/count). Voice answers for “what were my recent goals?”, “my projects?”, “what do you remember?”.
+- **Presence:** hotkey **`Mod+Alt+L`** bound to the Call / Lazy mode command (rebindable in Settings → Shortcuts); subtle synthesized WAV chimes (`POST /chime { kind: start|end|notify|confirm }`, played with ffplay or Windows SoundPlayer, `chimes` config flag); HUD/panel now say **“Listening to you…”** with a live indicator; greet variants (“At your service.”); help text updated.
+- **Better router:** ordered deterministic intent rules for the new commands, original casing preserved for instructions/goals, greetings recognised (“hello”, “hi”, “good morning” no longer queued as agent work), `voice-next` / `set-mode` restored and covered by tests.
+
+### Verified
+- 29/29 tests pass (~31 s): GUI mocked-host test extended with model switching (success + unknown), agent switching, panel open/close, memory goals + preferred voice (applied to new sessions), queue list/confirm/remove, confirmed agent cancel (no API call before confirmation), browse/find/attach by index and path, session switch / new session / new project with path clarification (Lazy mode follows), vague-request clarification via slash, chimes, hotkey; daemon E2E extended with `/chime` (disabled for silence) and `/fs/list`, `/fs/search`, `/fs/mkdir`.
+- Version 4.2.0 across plugin, GUI manifest, CLI and package; site updated to v4.2.0.
+
+### Honest limitations
+- **No always-on “Hey Lazy” wake word / hardware echo cancellation.** OpenCode's built-in Hex dictation does not expose continuous audio capture, and Lazy does not open a second microphone stream. Starting Lazy mode uses the hotkey, pill, panel or slash; “Hey Lazy …” works as a prefix inside Lazy mode; listening pauses whenever Lazy or the agent summary speaks so Lazy never transcribes itself.
+- The router stays rule-based (with clarifications for vague commands); not every phrasing maps perfectly.
+- Live Desktop click-through for the new Composer/Tabs/Server APIs is still unverified here (tested against the contract, the live HTTP API and the mocked host).
+
 ## 4.1.0 — Lazy mode: Jarvis conversations that never interrupt the agent
 
 ### New

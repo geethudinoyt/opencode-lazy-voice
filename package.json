@@ -1,6 +1,6 @@
 {
   "name": "opencode-lazy-voice",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Lazy — Jarvis-style voice copilot for OpenCode Desktop: one Call button, built-in Hex dictation, animated orb + chat HUD, Auto/Manual replies with Play buttons under each answer, Lazy chat panel, per-session local voices (Piper / SAPI).",
   "keywords": [
     "opencode",

@@ -1,25 +1,25 @@
 # Lazy — Jarvis-style voice copilot for OpenCode Desktop
 
-Lazy turns OpenCode Desktop into a hands-free lab assistant **inside the app you already use**. One click on **Call** enters **Lazy mode**: OpenCode's own built-in **Hex dictation** listens continuously, Lazy answers questions about your sessions itself, writes proper prompts for the agent when you give an instruction, queues them **without ever steering, stopping or interrupting the agent**, and only reads back a short summary when the agent finishes. A Lazy side panel gives you a ChatGPT-style chat plus a record of every Lazy exchange, and every finished reply has a Play button.
+Lazy turns OpenCode Desktop into a hands-free lab assistant **inside the app you already use**. One click on **Call** (or the hotkey **`Mod+Alt+L`**) enters **Lazy mode**: OpenCode's built-in **Hex dictation** listens, Lazy answers questions about your sessions itself, takes direct control of OpenCode when you ask (models, agent modes, files, sessions, projects, panels, queue), writes structured prompts for the agent and **queues them without ever interrupting the agent on its own**, then reads back only a short summary.
 
-- **Lazy mode (one click, no keyboard or mouse):** talk naturally. Lazy routes every utterance:
-  - **Questions about sessions / progress** ("look into the AnyOS project and tell me how much is completed", "what's going on in this session", "what is the agent doing") are answered **locally** from `Sessions`, the timeline and the session's messages — never sent to the agent. Answers include the session's status, a summary of its last update and any checklist / percentage progress signal found in the latest reply.
-  - **Instructions and goals** ("set a goal to add reconnect tests and fix the flaky test", "tell the agent to update the README") → Lazy **writes a structured prompt itself** (title, `Goal:`/`Request:`, instructions to work autonomously and finish with `Summary for Lazy: …`) and sends it with `POST /api/session/{id}/prompt { text, delivery: "queue" }`. Queued work waits for the current turn; Lazy never calls `prompt.stop` or steers.
-  - **Details on request:** "read the full reply", "what did it say about reconnect" reads the actual last reply (code blocks omitted).
-  - **Control:** "Lazy, stop" / "hang up" / "End call", "cancel" (Lazy explains it never cancels agent work), "help", "what model", "switch voice", "manual mode" / "auto mode".
-- **Summary-only speech:** by default the server half collects a finished turn's text parts and speaks **one short spoken gist when the run succeeds** — preferring the agent's `Summary for Lazy:` line, otherwise picking the first meaningful sentence(s), with code, tool logs and long detail stripped. You never hear raw "rubbish". The Play button and "read the full reply" give full text only when you explicitly ask.
-- **Never interrupts the agent:** Lazy never calls `prompt.stop`, never steers and never cancels. Interrupt only stops Lazy's own speech and listens again. End / switching sessions / "Lazy, stop" stops listening and Lazy's speech; the agent keeps working.
-- **Lazy mode HUD:** pulsing orb with ripple rings and orbiting dots, `LAZY · <current model>`, Listen / Route / Speak steps, chat bubbles for your words and Lazy's answer (thinking dots while routing), 28-bar waveform, timer, voice chip, Auto/Manual chip, Send now / Interrupt, End.
-- **Auto and Manual replies:** Auto reads one concise summary of each finished reply aloud; Manual keeps quiet and puts a **Play reply** button under every finished assistant reply (and in the Lazy panel). In Auto the same button reads **Replay**. While that reply plays it becomes **Stop**.
-- **Lazy panel:** ChatGPT-style chat of the session, a `LAZY CONVERSATION` log of your voice and slash exchanges, model badge, voice & Voice on/off chips, Start call / Talk to Lazy / Send now / Interrupt / End, Auto | Manual segmented control, live waveform during Lazy mode, per-reply Play buttons and jump-to-message.
-- **Slash commands (always answered):**
-  - `/lazy <anything>` — ask Lazy, give an instruction, or use `help`, `status`, `on`, `off`, `auto`, `manual`, `mode [auto|manual]`, `look <session>`, `goal <goal>`, `brief <task>`, `voice [next|<name>]`, `stop`, `ask <text>`.
-  - `/look <session or project>` — local status / progress summary (e.g. `/look AnyOS`). With no argument it looks at the current session.
-  - `/brief <goal or task>` — Lazy writes a goal prompt with a `Summary for Lazy:` line and queues it for the current session's agent.
-  - Every slash reply appears as a toast, as a Lazy bubble in the panel log, and is spoken when voice is on (or inside Lazy mode).
-  - TUI / non-Desktop control: the server plugin's `/lazyctl` command (`on|off|auto|manual|status|stop|voice|rate|volume|say`).
-- **Fully local:** loopback daemon on `127.0.0.1:47654`, local Piper neural or Windows SAPI voices, Hex dictation built into OpenCode, no API keys, no cloud, no telemetry.
-- **MIT licensed**, zero npm dependencies at runtime (Node 18+).
+- **Lazy mode** — built on OpenCode's built-in Hex dictation (`prompt.dictate`). Lazy never opens the microphone itself. Your own composer draft is preserved and restored after every utterance.
+- **Direct control of OpenCode** (voice or `/lazy`):
+  - **Models:** “Switch to Claude Sonnet model”, “Use the GPT-5.2 model”, “List models”, `/lazy model DeepSeek`, `/lazy models`.
+  - **Agent mode:** “Plan mode”, “Build mode”, “Switch to explore agent”, “What mode am I in”, `/lazy plan|build|general|explore`, `/lazy agent <name>`.
+  - **Files / file manager:** “Browse this project”, “Browse src”, “Find files named daemon”, “Attach number six”, “Attach src/daemon.mjs to the prompt”, “Add file README.md to the prompt”, `/lazy browse [folder]`, `/lazy find <name>`, `/lazy attach <path>`.
+  - **Sessions:** “Switch to the AnyOS session”, “Start a new session called Lab Notes”, `/lazy session <name>`, `/lazy sessions`, `/lazy new [session] [called …]`. Switching/creating while in Lazy mode keeps Lazy mode listening in the new session.
+  - **Projects:** “Create a new project called Blank Lab” → Lazy asks for the folder, creates it with the daemon, starts a session there and opens it (Lazy mode follows if it was active). `/lazy project <path> [called …]`.
+  - **Panels:** “Open the Lazy panel”, “Close the Lazy panel”.
+  - **Queue & guarded cancel:** “What's in the queue” lists OpenCode's inbox; “Remove the last queued task” asks for **confirm** before deleting it; “Cancel the agent” / “Stop the agent” asks for **“confirm cancel”** before interrupting the running turn. “No” or anything else cancels the request. `/lazy queue`, `/lazy cancel agent`, `/lazy queue remove`, `/lazy confirm`, `/lazy no`.
+- **Answers about your work locally:** “Look into the AnyOS project and tell me how much is completed”, “What's going on in this session?”, “What is the agent doing?” → status, summary of the last update, checklist or percentage progress when present, and request/reply counts. No agent call.
+- **Prompts written & queued, never steered:** instructions and goals become a structured prompt (`Goal:`/`Request:`, autonomy + verify instructions, required `Summary for Lazy:` line) posted to `POST /api/session/{id}/prompt` with `delivery: "queue"`.
+- **Summary-only speech:** the server half collects a finished turn's text parts and speaks **one concise gist** on success — the agent's summary line or the first meaningful sentences, with code/tables/logs/“I'll check…” fillers stripped (~260 chars). “Read the full reply” or “what did it say about reconnect?” gives detail on request; Play buttons read the full reply.
+- **Multi-turn clarifications:** vague instructions (“do that”, “handle it”, bare “goal”/“task”) make Lazy ask one follow-up question first. Missing project paths are asked for. Confirmations are two-step.
+- **Cross-session memory (plugin Store):** preferred voice (re-applied to new Lazy sessions), recent goals (“what were my recent goals?”), remembered projects (“my projects”). Stored privately via the OpenCode plugin Store.
+- **Auto / Manual replies:** Auto reads one summary aloud per finished run; Manual stays quiet and puts **Play reply** (full reply) under every finished assistant reply, becoming **Replay** in Auto and **Stop** while playing.
+- **Lazy panel:** ChatGPT-style chat of the session, `LAZY CONVERSATION` log of voice/slash exchanges, model badge, voice + Voice on/off chips, call/End, Auto | Manual control, live waveform, per-reply Play and jump-to-message.
+- **Presence:** soft synthesized chimes (start / end / notify / confirm, local WAV via ffplay or Windows SoundPlayer), “Listening to you…” HUD/panel indicator, pulsing orb with ripple rings and orbiting dots, 28-bar waveform, hotkey `Mod+Alt+L` (Ctrl+Alt+L on Windows, Cmd+Option+L on macOS; rebindable). In Lazy mode “Hey Lazy …” / “Lazy …” prefixes are understood.
+- **Fully local speech:** loopback daemon on `127.0.0.1:47654`; Piper neural voices (`piper:amy`, `piper:ryan`) or Windows SAPI (David / Zira); no API keys, no cloud, no telemetry. MIT, zero npm runtime dependencies (Node 18+).
 
 Website: **https://geethudinoyt.github.io/opencode-lazy-voice/** (sources in `site/`, published from `docs/`).
 
@@ -33,7 +33,7 @@ Website: **https://geethudinoyt.github.io/opencode-lazy-voice/** (sources in `si
 opencode plugin add github:geethudinoyt/opencode-lazy-voice
 ```
 
-**From npm — package prepared, publishing pending:** the package is `opencode-lazy-voice` (keyword `opencode-plugin`, so directories like OpenDock pick it up automatically once published). Until then, use the GitHub command or a local folder:
+**From npm — package prepared, publishing pending:** the package is `opencode-lazy-voice` (keyword `opencode-plugin`, so directories like OpenDock pick it up automatically once published). Until then use GitHub or a local folder:
 
 ```jsonc
 // ~/.config/opencode/opencode.json
@@ -44,128 +44,104 @@ opencode plugin add github:geethudinoyt/opencode-lazy-voice
 }
 ```
 
-In this development checkout the CLI is `node bin/voice.mjs …`; `npm run install-tool` registers the plugin and installs a `lazy` shim.
+In this checkout the CLI is `node bin/voice.mjs …`; `npm run install-tool` registers the plugin and installs a `lazy` shim.
 
-Then in OpenCode Desktop open **Settings → Extensions → Plugins**, enable/reload **Lazy** (approve `network` and `server-write`), or restart Desktop once if it is not listed yet.
+Then in OpenCode Desktop open **Settings → Extensions → Plugins**, enable/reload **Lazy** (approve `network` and `server-write`), or restart Desktop once if it is not listed. The hotkey can be changed in **Settings → Shortcuts**.
 
-**Upgrading:** Lazy migrates the old ROH/`opencode-voice` settings automatically on first start — it copies `config.json` into `%LOCALAPPDATA%\lazy` and reuses the old Piper folder through a directory junction. The daemon accepts `LAZY_*` env variables (old `OPENCODE_VOICE_*` names still work). The legacy browser Switchboard (`ui/`, `ui-demos/`) was removed.
+**Upgrading:** Lazy copies the old `config.json` into `%LOCALAPPDATA%\lazy` and reuses the old Piper folder through a directory junction. `LAZY_*` env vars are used (old `OPENCODE_VOICE_*` accepted). The legacy browser Switchboard (`ui/`, `ui-demos/`) was removed.
 
-**Requirements**
-
-- OpenCode Desktop 2.6.x with the built-in Hex dictation command (`prompt.dictate`) and Hex installed & running.
-- Node.js 18+ on PATH (the plugin starts the local voice daemon on demand).
-- Voices: Windows SAPI works out of the box; Piper neural voices are optional; macOS `say` / Linux `espeak`/`spd-say` fallbacks exist but are much less tested.
+**Requirements:** OpenCode Desktop 2.6.x with working Hex dictation (`prompt.dictate`), Node.js 18+ on PATH. Windows SAPI works out of the box; Piper is optional; macOS/Linux voices are much less tested.
 
 ---
 
 ## Using Lazy
 
-### The three pills above the prompt
+### Pills above the prompt
 
 | Pill | Idle | In Lazy mode | What it does |
 |---|---|---|---|
-| **Call** | `Call` | `Send now` → `Working…` → `Interrupt` | One click enters Lazy mode (turns on Hex dictation). While listening: click = handle what you said now. While routing: `Working…`. While Lazy speaks: click = stop Lazy's speech and listen again — the agent keeps working. |
-| **Auto / Manual** | `Auto` or `Manual` | same | Switches the reply mode. Auto = one short summary read aloud when the agent finishes. Manual = a Play button under each finished reply. |
-| **Voice on/off** | `Voice on` / `Voice off` | `Stop voice` while Lazy speaks | Turns automatic speech on/off. While speaking it becomes **Stop voice**: stops Lazy's speech and listens again (session-scoped inside a call, global outside). |
+| **Call** | `Call` | `Send now` → `Working…` → `Interrupt` | One click (or `Mod+Alt+L`) enters Lazy mode. Listening: click = handle what you said now. Routing: `Working…`. Lazy speaking: click = stop Lazy's speech and listen again — the agent keeps working. |
+| **Auto / Manual** | `Auto` or `Manual` | same | Auto = one short summary read aloud when the agent finishes. Manual = Play button under each finished reply. |
+| **Voice on/off** | `Voice on` / `Voice off` | `Stop voice` while Lazy speaks | Toggles automatic speech. While speaking it stops Lazy and listens again (session-scoped inside a call). |
 
 ### Lazy mode phases
 
-| Phase | Colour | Pill | What happens | Your controls |
-|---|---|---|---|---|
-| **Listening…** | amber | `Send now` | Built-in Hex dictation writes your words live into the HUD. The composer is only used as the dictation buffer: Lazy remembers your own draft and restores it after every utterance. While the agent works, the HUD shows *Agent working* and Lazy keeps listening. | Pause to handle, or **Send now**. **End** leaves Lazy mode. Say "Lazy, stop". |
-| **Working on it…** | amber-orange | `Working…` | Lazy stops dictation, captures the final words, restores your draft, and routes the request: local answer, details, control, or queued agent prompt. | — (a moment) |
-| **Lazy speaking… / Agent update…** | green | `Interrupt` | Lazy speaks its own short answer, its acknowledgement ("Goal queued…"), or the agent's one-line summary. Dictation pauses only while Lazy's voice plays. | **Interrupt** / **Stop voice** stops Lazy and listens again. The agent is never interrupted. |
-| **Listening…** again | amber | `Send now` | As soon as Lazy's speech queue is empty (+0.5 s grace), dictation restarts by itself. | Keep talking. |
+| Phase | Colour | What happens | Controls |
+|---|---|---|---|
+| **Listening to you…** | amber | Hex dictation writes your words live into the HUD; your composer draft is kept aside. While the agent works the HUD shows *Agent working* and Lazy keeps listening. | Pause to handle, or **Send now**. **End**. “Lazy, stop”. |
+| **Working on it…** | amber-orange | Lazy stops dictation, captures the final words, restores your draft and routes the request (local answer, control action, clarification, confirmation or queued agent prompt). | — |
+| **Lazy speaking… / Agent update…** | green | Lazy speaks its own short answer/ack, or the agent's one-line summary. Dictation pauses only while speech plays. | **Interrupt** / **Stop voice** stops Lazy and listens again. |
+| **Listening to you…** again | amber | As soon as Lazy's speech queue is empty (+0.5 s grace), dictation restarts. | Keep talking. |
 
-**Ending Lazy mode** stops dictation, restores your draft, stops only this session's Lazy speech and clears the daemon's call marker. It never calls `prompt.stop`. Switching sessions ends Lazy mode the same way. 60 seconds with no speech while listening ends it too. **Interrupt** stops only Lazy's own speech. Saying **"Lazy, stop"** (or "hang up", "end call") while listening hangs up without sending anything.
+**Never interrupts on its own:** Lazy never calls `prompt.stop` or steers automatically. **Interrupt** / **Stop voice** / **End** / switching sessions / “Lazy, stop” only affect Lazy. The agent keeps working. Interrupting the running agent requires “cancel the agent” → **“confirm cancel”**; removing a queued item requires “remove the last queued task” → **“confirm”**. Anything else backs out. 60 s without speech ends Lazy mode. Switching sessions ends Lazy mode (but voice “switch to … session” moves Lazy mode to the new session).
 
-**When the agent finishes while you are listening**, Lazy pauses dictation just before the summary plays (so the microphone never transcribes Lazy's own voice), speaks the one-line summary, then restarts listening. Any half-spoken request captured at that moment is handled right after the summary.
+**Echo-safe listening:** dictation is paused while Lazy or the agent summary is speaking, so the microphone never transcribes Lazy's own voice. **There is no always-on “Hey Lazy” background wake word / hardware echo cancellation yet** — OpenCode's built-in Hex dictation does not expose continuous audio capture, and Lazy does not open a second microphone stream. Use the **hotkey `Mod+Alt+L`**, the Call pill, the panel or slash commands to start Lazy mode; inside Lazy mode “Hey Lazy …” works as a prefix.
 
-**Fallbacks & safety**
+### What you can say (examples)
 
-- Agent prompt API fails → Lazy says what went wrong ("I couldn't send that to the agent: …"). It never falls back to steering or interrupting the turn.
-- Daemon offline → HUD/panel say so; Lazy still answers locally via toast/panel, prompts still queue for the agent, and speech resumes when the daemon returns.
-- Built-in dictation unavailable → toast *"Voice call can't start — OpenCode's built-in Hex dictation is unavailable…"*.
-- Voice off (`enabled: false`) → automatic summaries are silent, slash/voice answers stay silent (toast + panel still respond), but Play buttons and Lazy mode still speak.
-- `cancel` → Lazy explains it never interrupts or cancels the agent's work.
-
-### How utterances are routed
-
-`classifyUtterance` is a deterministic, local router (no extra model call):
-
-| You say | Lazy does |
+| Say | Result |
 |---|---|
-| "Lazy, look at that AnyOS project session and tell me how much is completed" | Matches the session by title/directory (app list first, then `GET /api/session?limit=100`), reads its status, timeline/messages, summarizes the last update, reports checklist or percentage progress if the reply contains one, and counts requests/replies. **No agent call.** |
-| "What's going on in this session" / "What is the agent doing" / "status" | Answers for the current session (busy / idle / waiting / error + last update). |
-| "Set a goal to add reconnect tests and fix the flaky daemon test" | Writes `Lazy voice goal — …` / `Goal: …` / `Summary for Lazy: …` and queues it with `delivery: "queue"`. |
-| "Tell the agent to update the README…" / any other instruction | Writes `Lazy voice request — …` / `Request: …` / `Summary for Lazy: …` and queues it. |
-| "Read the full reply" / "What did it say about reconnect" | Reads the last agent reply (code blocks omitted, `Summary for Lazy:` marker removed) or the matching sentences. |
-| "Help" / "What model" / "Switch voice" / "Manual mode" / "Auto mode" | Local answers / actions. |
-| "Lazy, stop" / "Hang up" / "End call" | Leaves Lazy mode. |
-| "Cancel" | "I never interrupt or cancel the agent's work…" |
+| “Look at the AnyOS project session and tell me how much is completed” | Local answer: status, last update summary, checklist/percentage, counts. |
+| “What's going on in this session?” / “What is the agent doing?” | Local status of current session. |
+| “Set a goal to add reconnect tests and fix the flaky daemon test” | Structured goal prompt queued with `delivery: "queue"`; remembered. |
+| “Tell the agent to update the README…” | Structured request prompt queued. |
+| “Read the full reply” / “What did it say about reconnect?” | Full reply / matching sentences on request. |
+| “Switch to Claude Sonnet model” / “Use the GPT-5.2 model” / “List models” | Switches the composer model / lists catalog. |
+| “Plan mode” / “Build mode” / “Switch to explore agent” / “What mode am I in” | Switches agent / reports current. |
+| “Browse this project” / “Browse src” / “Find files named daemon” | Lists folders/files or searches this workspace via the local daemon. |
+| “Attach number six” / “Attach src/daemon.mjs to the prompt” | Attaches a file card to the composer via `Composer.AttachFile`. |
+| “Switch to the AnyOS session” / “Start a new session called Lab Notes” | Switches / creates and opens a session; Lazy mode follows. |
+| “Create a new project called Blank Lab” → (asks path) → “D:\games\blank-lab” | Creates folder, session there, opens it; Lazy mode follows. |
+| “What's in the queue” / “Remove the last queued task” → “Confirm” | Lists inbox; removes one item only after explicit confirm. |
+| “Cancel the agent” → “Confirm cancel” | Interrupts the running turn only after explicit confirm (HTTP `/interrupt`). |
+| “Open / close the Lazy panel” | Opens/closes the side panel. |
+| “What were my recent goals” / “My projects” / “What do you remember” | Cross-session memory answers. |
+| “Switch voice” / “Manual mode” / “Auto mode” / “Help” / “What model are you using” | Local controls. |
+| “Lazy, stop” / “Hang up” / “End call” | Leaves Lazy mode. |
 
-### Auto vs Manual replies and the Play button
+`/lazy` subcommands mirror all of these: `model`, `models`, `agent`, `plan|build|general|explore`, `attach`, `browse`, `find`, `sessions`, `session`, `new`, `project`, `queue`, `cancel agent`, `cancel queue`, `confirm`, `no`, plus `help`, `status`, `on`, `off`, `auto`, `manual`, `mode`, `voice`, `stop`, `look`, `goal`, `brief`, `do`, `ask`. `/look <session>` and `/brief <goal>` remain top-level slash commands. `/lazyctl` is the server/TUI control command.
 
-- **Auto** (default): when an execution succeeds, the server plugin speaks **one summary** of the turn (never the whole reply). Each job uses the voice/rate/volume snapshot of its own session and the queue is FIFO.
-- **Manual**: automatic summary speech is skipped by the daemon (`skipped: "manual"`). Every finished assistant reply with text gets a footer row under it in the timeline (`session.message.footer` slot): **▶ Play reply** in Manual mode, **▷ Replay** in Auto mode, becoming **■ Stop** with "Reading this reply aloud" while playing. Pressing Play reads the **full reply** (you explicitly asked for it) — text comes from the live event cache, the session timeline summary, or `GET /api/session/{id}/message/{mid}` (text parts only; reasoning is never spoken) — via `POST /speak { …, source: "manual", mode: "session", force: true }`, which replaces only that session's speech queue.
-- A per-session override (`sessionPrefs[sessionID].speakMode`) wins over the global mode. Right-click any assistant message → **Lazy: Read aloud**. During Lazy mode, automatic replies from other sessions are skipped (`skipped: "call-active"`) and keep their Play buttons.
+### Auto vs Manual replies and Play
 
-### Lazy side panel (ChatGPT-style chat)
-
-Open **Lazy** in the session side region (`Lazy: Open Lazy chat`, or the + panel menu):
-
-- hero card with the orb, status (`Ready` / `Agent working…` / `Listening…` / `Working on it…` / `Lazy speaking…` / `Agent update…`), current model badge (`DeepSeek V4.1 Flash`, …), session voice chip, Voice on/off chip, primary **Start call / Talk to Lazy / Send now / Interrupt** button, **End**, and Auto | Manual segmented control;
-- a `LAZY CONVERSATION` log of your voice / slash exchanges and Lazy's answers (the last 12 are kept; the panel shows the last 10), followed by `THIS SESSION` — the session's user and assistant turns with per-turn Play/Replay/Stop buttons and jump-to-message on user bubbles;
-- a live waveform during Lazy mode; empty state ("Talk to this session like Jarvis.") when there is neither log nor turns.
-
-### Slash commands
-
-- `/lazy`, `/look`, `/brief` are registered by the Desktop plugin; `/lazyctl` is the server/TUI control command.
-- They work any time (call active or not). A slash reply is always shown as a toast, appended to the Lazy panel conversation, and spoken if voice is on (or inside Lazy mode, pausing dictation as needed).
-- `/lazy mode manual|auto`, `/lazy on|off`, `/lazy status`, `/lazy voice next|<name>`, `/lazy goal …`, `/lazy stop`, `/lazy help` work as expected. `/look` without arguments summarises the current session; `/brief` without arguments asks for a goal.
+- **Auto**: one summary per successful execution via `/speak { auto: true, summary: true }`, FIFO, per-session voice snapshot.
+- **Manual**: automatic summaries skipped (`skipped: "manual"`); footer under each finished assistant reply (`session.message.footer`) shows **▶ Play reply** (or **Replay** in Auto, **■ Stop** while playing). Play reads the **full reply** from the live cache, timeline summary or `GET /api/session/{id}/message/{mid}` (text parts only), via `POST /speak { mode: "session", force: true }`, replacing only that session's queue.
+- Per-session `speakMode` override; right-click **Lazy: Read aloud**; other sessions stay silent (`skipped: "call-active"`) during Lazy mode.
 
 ---
 
-## How the loop works
+## Architecture
 
 ```
 OpenCode Desktop window
 └─ Lazy — gui/init.ts (capabilities: network, server-write)
-     ├─ Lazy mode: built-in Hex dictation → classifyUtterance (local router)
-     │     ├─ session / progress / model / help / details → answered locally, spoken via daemon
-     │     ├─ agent instruction → composeAgentPrompt() → Server.RequestAsync POST
-     │     │     /api/session/{id}/prompt { text, delivery: "queue" }   (never steer / never stop)
-     │     └─ "Lazy, stop" / End / session switch → leave Lazy mode, agent untouched
-     ├─ pills  Call / Auto|Manual / Voice
-     ├─ slots  composer.before → HUD (orb, bubbles, steps, 28 bars); session.message.footer → Play/Replay/Stop
-     ├─ panel  "lazy" → chat, Lazy conversation log, model badge, call/mode/voice controls
-     ├─ slash  /lazy, /look, /brief (AddCommand slash) — always answer
-     ├─ menu   session.message → Lazy: Read aloud
-     ├─ listens Composer.TextChanged, Server.OnEvent("session."), Sessions.Changed, Timeline.Changed
-     └─ polls daemon /health (speaking, current.messageID, queueMessageIDs, callSessionID, speakMode, sessionPrefs)
+     ├─ Lazy mode: Hex dictation → routeUtterance() → deterministic router + clarifications/confirmations
+     │     ├─ local answers: session status/progress, details, memory, help/control
+     │     ├─ OpenCode control: Composer.SetModel / SetAgent / AttachFile, Tabs.Open, Layout panels,
+     │     │     Server.RequestAsync POST /api/session, GET/DELETE inbox, POST interrupt (confirmed only),
+     │     │     Store.Value("lazy.memory.v2") for memory, daemon /fs/* for browse/search/mkdir, /chime
+     │     └─ agent prompts → Server.RequestAsync POST /api/session/{id}/prompt { delivery: "queue" }
+     ├─ pills (Call / Auto-Manual / Voice), HUD (composer.before), footer Play slot, Lazy panel,
+     │     slash commands /lazy /look /brief, menu Lazy: Read aloud, hotkey Mod+Alt+L on call
+     └─ polls daemon /health + listens to Server.OnEvent("session."), Sessions.Changed, Timeline.Changed
 
 OpenCode server
-├─ built-in Hex dictation: prompt.dictate toggles listening (Lazy never calls prompt.submit/stop)
-├─ session prompt API: POST with delivery:"queue" (waits behind the current turn) or default steer
-└─ Lazy server plugin — server/index.ts (id: lazy, TUI command /lazyctl)
-     ├─ collects session.text.ended text parts per session
-     ├─ session.execution.succeeded → summarizeForSpeech(all parts) → POST /speak { text: summary, auto: true, summary: true }
-     ├─ session.execution.started → POST /stop { sessionID } (this session's old speech only)
-     ├─ session.execution.failed → short failure announcement; interrupted → stop this session's speech
-     └─ never calls prompt.stop, never steers, no directory filter
+├─ built-in Hex dictation: only prompt.dictate is toggled by Lazy
+└─ Lazy server plugin — server/index.ts (id: lazy, TUI /lazyctl, imports lib/summarize.mjs)
+     ├─ collects session.text.ended parts per session
+     ├─ session.execution.succeeded → summarizeForSpeech(parts) → POST /speak { text, auto: true, summary: true }
+     └─ execution.started/failed/interrupted → session-scoped stop / short failure notice
 
 Lazy daemon — runtime/daemon/daemon.mjs (127.0.0.1:47654)
-     ├─ config: speakMode "auto"|"manual", sessionPrefs { voice?, rate?, volume?, speakMode? }
-     ├─ POST /call { sessionID, active } marks the single Lazy-mode session
-     ├─ POST /speak: auto jobs require Auto mode, no other call active, or the call's own session
-     │               manual jobs (Play buttons / Lazy answers) use mode "session"/"queue" and force: true
-     ├─ each job snapshots engine/voice/rate/volume; strict FIFO queue; session-scoped /stop
-     ├─ engines: Piper neural (data dir piper/ or repo tts/) or Windows SAPI (worker.ps1)
-     └─ /health exposes speaking, current { sessionID, messageID, source }, queueMessageIDs,
-        callSessionID, speakMode, sessionPrefs, voices, recent
+     ├─ speech: FIFO queue, per-session voice/rate/volume/mode snapshot, /call marker, manual/call-active gating,
+     │     Piper neural (data dir piper/ or repo tts/) or Windows SAPI (worker.ps1)
+     ├─ /chime: subtle synthesized WAV chimes (ffplay → Windows SoundPlayer fallback; chimes config flag)
+     ├─ /fs/list, /fs/search, /fs/mkdir: loopback file explorer helpers for Lazy's browse/find/attach/project commands
+     └─ /health exposes speaking, current{messageID,source}, queue IDs, callSessionID, speakMode, sessionPrefs, voices, chimes
 ```
 
-**Summary speech (`lib/summarize.mjs`)** — `summarizeForSpeech` prefers a line like `Summary for Lazy: …` / `Summary: …` (tilde/bold tolerated). Without one it strips code fences, tables, links and inline code, splits the rest into sentences, skips acknowledgements and "I'll check…" openers, and returns the first one or two meaningful sentences capped at ~260 characters. `progressFromText` reads Markdown checklists (`- [x]` / `- [ ]`) and explicit percentages. `titleFromInstruction` makes short titles for prompts.
+**Summary speech (`lib/summarize.mjs`)** — `summarizeForSpeech` prefers a `Summary for Lazy:` / `Summary:` line; otherwise strips code fences, tables, links, inline code, skips acknowledgements and “I'll check…” openers, and returns the first one or two meaningful sentences capped at ~260 characters. `progressFromText` reads `- [x]` checklists and explicit percentages; `titleFromInstruction` makes short prompt titles. Packaged at `lib/summarize.mjs` (for the server plugin) and `runtime/lib/summarize.mjs`.
+
+**Security:** daemon binds loopback only, rejects non-loopback Host headers, and (`/fs/*`, `/chime`, `/config`, `/speak`, `/stop`, `/call`) only accepts same-origin browser requests or JSON POSTs with `Content-Type: application/json`. `/fs/*` can read any folder the OS user can read and `mkdir` under any path — it is a local-first personal tool, so do not expose port 47654.
 
 ---
 
@@ -173,94 +149,75 @@ Lazy daemon — runtime/daemon/daemon.mjs (127.0.0.1:47654)
 
 | Engine | Voices | Notes |
 |---|---|---|
-| Windows SAPI (`worker.ps1`) | Microsoft David Desktop, Microsoft Zira Desktop (plus anything installed in Windows) | Zero install, instant, classic sound. |
-| Piper neural (`PiperEngine`) | `piper:amy` (female), `piper:ryan` (male) — en_US medium | Far more natural; optional ~290 MB download; ~1.5–4 s before a reply starts speaking. |
+| Windows SAPI (`worker.ps1`) | Microsoft David Desktop, Microsoft Zira Desktop (plus Windows-installed voices) | Zero install, instant. |
+| Piper neural (`PiperEngine`) | `piper:amy`, `piper:ryan` (en_US medium) | More human; optional ~290 MB; ~1.5–4 s before speech starts. |
 
-Per-session voice: click **Voice: …** in the HUD or Lazy panel, or run `Lazy: Cycle voice for this session`. Values are `""` (system SAPI default), a SAPI voice name, or `piper:<name>`. The daemon stores overrides in `sessionPrefs[sessionID]`; clearing (`POST /config { sessionID, clear: true }`) returns the session to the global voice. Global default: `lazy voice amy|ryan|zira|david|default` or `POST /config { voice }`.
+Per-session voice: HUD/panel **Voice: …** chip, `Lazy: Cycle voice for this session`, or “switch voice”. The chosen voice is remembered as preferred and re-applied to new Lazy sessions without an explicit per-session override. Global default: `lazy voice amy|ryan|zira|david|default` or `POST /config { voice }`.
 
-**Piper setup (optional).** The daemon looks in `%LOCALAPPDATA%\lazy\piper` first (auto-linked to the old `opencode-voice\piper` on first run), then `<runtime>/tts`. Each home needs `voices/<name>.onnx` + `.onnx.json` and `venv/`:
+**Piper setup (optional).** The daemon looks in `%LOCALAPPDATA%\lazy\piper` first (auto-linked to the old `opencode-voice\piper` on first run), then `<runtime>/tts`; each home needs `voices/<name>.onnx` + `.onnx.json` and `venv/`:
 
 ```powershell
 $p = "$env:LOCALAPPDATA\lazy\piper"
 python -m venv "$p\venv"
 & "$p\venv\Scripts\python.exe" -m pip install piper-tts==1.9.2
 New-Item -ItemType Directory -Force "$p\voices" | Out-Null
-# download en_US-amy-medium.onnx + .onnx.json (and ryan) from huggingface.co/rhasspy/piper-voices
-# into "$p\voices", then:
+# put en_US-amy-medium.onnx (+ .onnx.json) and ryan from huggingface.co/rhasspy/piper-voices into "$p\voices"
 lazy daemon restart
 lazy voice amy
 ```
 
-`ffplay` (FFmpeg) must be on PATH for Piper playback. If Piper is missing, any `piper:*` selection transparently falls back to SAPI.
+`ffplay` (FFmpeg) must be on PATH for Piper playback and preferred for chimes. Missing Piper falls back to SAPI.
 
 ---
 
 ## Configuration
 
-`%LOCALAPPDATA%\lazy\config.json` (override the folder with `LAZY_HOME`). Change via CLI, `/lazyctl`, the pills/panel, or `POST /config`; after hand-editing while the daemon runs, `lazy daemon restart`.
+`%LOCALAPPDATA%\lazy\config.json` (`LAZY_HOME` overrides folder). `POST /config` or `/lazyctl`; restart daemon after hand edits.
 
 | Key | Meaning |
 |---|---|
-| `enabled` | Automatic summary speech on/off (calls, Lazy answers and Play buttons still speak when off). |
-| `speakMode` | `"auto"` (one-line summaries read aloud) or `"manual"` (Play button under each reply). |
-| `voice` / `ttsEngine` | Global voice (`""`, SAPI name, or `piper:<name>`) and its engine. |
+| `enabled` | Automatic summary speech on/off (Lazy mode, Lazy answers and Play buttons still speak). |
+| `speakMode` | `"auto"` (summaries aloud) or `"manual"` (Play under each reply). |
+| `voice` / `ttsEngine` | Global voice and engine. |
 | `rate` / `volume` | `-10…10` / `0…100`. |
-| `sessionPrefs` | Per-session overrides `{ [sessionID]: { voice?, rate?, volume?, speakMode? } }`. |
-| `stripCode` / `announceCode` / `maxChars` | Speech sanitising of replies. |
-| `idleExitMinutes` | Daemon exits after idle time (default 30; stays while SSE clients are open). |
-| `port` | Loopback port, default `47654`. |
+| `sessionPrefs` | `{ [sessionID]: { voice?, rate?, volume?, speakMode? } }`. |
+| `chimes` | `true` (default) subtle presence chimes; `false` silences them. |
+| `stripCode` / `announceCode` / `maxChars` | Speech sanitising. |
+| `idleExitMinutes` / `port` | Daemon idle exit (30) and loopback port (47654). |
 
-Plugin entry options: `{ "package": "...", "options": { "port": 47654 } }`. Server plugin option `stream: true` speaks each text part as it ends (old behaviour); default collects the turn and speaks one summary. Environment: `LAZY_PORT`, `LAZY_HOME`, `LAZY_DAEMON`, `LAZY_NODE`, `LAZY_POWERSHELL`, `LAZY_HEX`, `LAZY_SERVICE_JSON` (old `OPENCODE_VOICE_*` names still work).
+Memory lives in the OpenCode plugin Store under `lazy.memory.v2` (`preferredVoice`, `goals`, `projects`, `history`) — separate from the daemon config. Lazy settings vs global config: `Lazy: Toggle Auto / Manual replies` etc. Plugin options: `{ "port": 47654 }`; `LAZY_PORT`, `LAZY_HOME`, `LAZY_DAEMON`, `LAZY_NODE`, `LAZY_POWERSHELL`, `LAZY_HEX`, `LAZY_SERVICE_JSON` (old `OPENCODE_VOICE_*` accepted).
 
 ---
 
-## CLI
+## CLI (`lazy`)
 
-The binary is `lazy` (same script as `bin/voice.mjs`; the npm package exposes `lazy`).
-
-| Command | What it does |
-|---|---|
-| `status` | Daemon, voice, reply mode, call marker, queue, recent speech. |
-| `on` / `off` / `toggle` | Toggle automatic spoken replies. |
-| `mode [auto\|manual]` | Show or set the reply mode. |
-| `stop` | Stop speaking and clear the queue. |
-| `voices` / `voice [name]` | List voices, set global voice (`amy`, `ryan`, `zira`, `david`, `default`). |
-| `rate [n]` / `volume [n]` | Get/set rate or volume. |
-| `say "<text>" [--wait]` / `test [text]` | Speak text / timed test. |
-| `transcribe <file>` | Transcribe an audio file with Hex. |
-| `config` / `where` / `logs [n]` | Config, paths, daemon log. |
-| `daemon start\|stop\|restart\|status\|run` | Manage the background daemon. |
+`lazy status | on | off | toggle | mode [auto|manual] | stop | voices | voice [name] | rate [n] | volume [n] | say "<text>" [--wait] | test [text] | transcribe <file> | config | where | logs [n] | daemon start|stop|restart|status|run`.
 
 ---
 
 ## Local HTTP API (`127.0.0.1:47654`)
 
-- `GET /health` → `{ ok, app: "lazy", version: "4.1.0", enabled, speakMode, callSessionID, speaking, current: { id, sessionID, messageID, source, … }, queued, queueSessionIDs, queueMessageIDs, voices, configuredVoice, sessionPrefs, engine, ttsEngine, stt, opencode, recent, … }`
-- `POST /speak` `{ text, sessionID?, messageID?, ordinal?, eventID?, mode?: "queue"|"interrupt"|"session", source?, auto?, force? }` → snapshots the session's settings and queues (or skips: `disabled`, `manual`, `call-active`, `empty`, `duplicate`). `mode: "session"` replaces only that session's queue.
-- `POST /stop` `{ sessionID?, reason? }` → stops current + queued jobs for that session only (or all when no `sessionID`).
-- `POST /call` `{ sessionID, active }` → marks/clears the session in Lazy mode.
-- `POST /config` → global fields (`enabled`, `speakMode`, `voice`, `rate`, `volume`, …) **or** per-session `{ sessionID, voice?, rate?, volume?, speakMode?, clear? }`.
-- `POST /stt` (Hex transcription experiment), `POST /shutdown`, legacy `/api/opencode/*` proxies remain.
-
-Security: loopback bind; non-loopback `Host` rejected; browser origins only `http://127.0.0.1:47654` / `http://localhost:47654`; POST needs `application/json`.
+- `GET /health` → `{ ok, app: "lazy", version: "4.2.0", enabled, speakMode, chimes, callSessionID, speaking, current { id, sessionID, messageID, source, … }, queued, queueSessionIDs, queueMessageIDs, voices, configuredVoice, sessionPrefs, engine, ttsEngine, stt, opencode, recent, … }`
+- `POST /speak` `{ text, sessionID?, messageID?, ordinal?, eventID?, mode?: "queue"|"interrupt"|"session", source?, auto?, force? }` → snapshot + queue; skips: `disabled`, `manual`, `call-active`, `empty`, `duplicate`.
+- `POST /stop` `{ sessionID?, reason? }`, `POST /call` `{ sessionID, active }`, `POST /config` (global or `{ sessionID, …, clear? }`).
+- `POST /chime` `{ kind: "start"|"end"|"notify"|"confirm" }` → `{ ok, kind, played }`.
+- `GET /fs/list?path=` → `{ ok, path, parent, entries:[{ name, path, isDir, size }] }`; `GET /fs/search?dir=&q=&limit=` → `{ ok, dir, query, matches:[{ name, path, rel, isDir }] }`; `POST /fs/mkdir { path }` → `{ ok, path, existed }`.
+- `POST /stt`, `POST /shutdown`, legacy `/api/opencode/*` proxies remain.
 
 ---
 
 ## Repository layout & development
 
 ```
-plugin/                 local OpenCode plugin package used during development
-  index.ts              server plugin (id "lazy", summary speech + /lazyctl)
-  package.json          name opencode-lazy-voice; exports "." + "./gui-experimental"
-  gui/plugin.toml       GUI manifest (id lazy, 4.1.0, contract 1.22, capabilities network + server-write)
-  gui/init.ts           Lazy mode, Jarvis router, HUD, Lazy panel, footer Play buttons, slash commands, pills
-  gui/icons/*.svg       lazy-mic, lazy-send, lazy-stop, lazy-play, lazy-speaker(-off), lazy-auto, lazy-manual, lazy-orb, lazy-spark
-daemon/                 daemon.mjs + worker.ps1 (SAPI)
-lib/                    config, sanitize, summarize, engines (SAPI/Piper), stt (Hex), opencode-bridge
-bin/voice.mjs           CLI (bin name: lazy)
+plugin/index.ts          server plugin (id "lazy", summary speech, /lazyctl)
+plugin/gui/init.ts       Lazy mode, router, OpenCode control, HUD, Lazy panel, footer Play, slash commands, hotkey
+plugin/gui/icons/*.svg   lazy-mic, lazy-send, lazy-stop, lazy-play, lazy-speaker(-off), lazy-auto, lazy-manual, lazy-orb, lazy-spark
+daemon/                  daemon.mjs (speech, chimes, /fs helpers) + worker.ps1 (SAPI)
+lib/                     config, sanitize, summarize, engines, stt, opencode-bridge
+bin/voice.mjs            CLI (bin name: lazy)
 scripts/build-package.mjs   builds dist/opencode-lazy-voice (npm package + docs/ site + publish workflow)
-site/                   marketing website (copied to docs/ in the published repo)
-test/                   node:test suites
+site/                    website (copied to docs/ in the published repo)
+test/                    node:test suites
 ```
 
 ```powershell
@@ -269,34 +226,36 @@ node scripts/build-package.mjs
 cd dist/opencode-lazy-voice; npm pack --dry-run
 ```
 
-**Tests: 29 / 29 pass** — 13 sanitizer, 3 bridge normalisers, 2 Hex STT, 8 summariser (marker preference, opener skipping, code stripping, truncation, checklist/percentage progress, titles), 2 GUI plugin (manifest/slash/server contract + full mocked-host Lazy mode: local AnyOS/progress answer, prompt composition with `delivery:"queue"`, listening while agent busy, details on request, Interrupt-only-Lazy, spoken stop, cancel refusal, queue failure report, Auto/Manual Play buttons, server/timeline/cached reply text, slash `/lazy` `/look` `/brief`, Lazy panel log, session isolation), 1 isolated daemon E2E (queue/stop/dedupe/security/Piper/SAPI/per-session overrides + FIFO, Auto/Manual gating, `mode:"session"`, call marker, call-active skip).
+**Tests: 29 / 29 pass** — 13 sanitizer, 3 bridge normalisers, 2 Hex STT, 8 summariser, 2 GUI plugin (manifest/contract + full mocked-host Lazy mode: local session answers, queued prompts, details, Interrupt, spoken stop, Auto/Manual Play buttons, slash commands, panel; **plus** model switching, Build/Plan switch, panel open/close, memory goals/projects/voice, browse/find/attach, switch/new session, new project via clarification, queue list/remove with confirmation, agent cancel with confirmation, vague-request clarification, chimes, hotkey), 1 isolated daemon E2E (speech queue/stop/dedupe/security/Piper/SAPI/per-session/prefs/FIFO + chime endpoint + `/fs/list`, `/fs/search`, `/fs/mkdir`).
 
-**Verified live:** OpenCode server prompt API accepts `delivery: "queue"` (scratch session created, prompted, deleted); plugin bundle reloads live; website QA at 1440 and 390; packaged runtime smoke test; daemon runs v4.1.0 with migrated config.
+**Verified live:** OpenCode reloads the plugin (id `lazy` active server + GUI); prompt API accepts `delivery: "queue"`; daemon runs v4.2.0 with chimes and fs endpoints; packaged runtime smoke-tested; website QA at 1440/390.
 
-**Not verified in a real Desktop window:** the running Desktop app was started before the GUI part existed. HUD/panel/slash click-through and the real `Server.RequestAsync` prompt-queue path from inside the Desktop plugin are validated against the API contract, the live HTTP API and a mocked host — not by clicking in the app. Reload/enable **Lazy** in Settings → Extensions → Plugins (or restart Desktop) and report anything that differs.
+**Not verified in a real Desktop window:** the running Desktop app was started before the GUI part existed. HUD/panel click-through, `Composer.SetModel/SetAgent/AttachFile`, `Tabs.Open`, and real `Server.RequestAsync` calls to `/api/session` / inbox / interrupt are validated against the plugin API contract, the live HTTP API and a mocked host — not by clicking inside Desktop. Reload/enable **Lazy** in Settings → Extensions → Plugins (or restart Desktop) and report anything that differs.
 
 ---
 
 ## Pros & cons (short)
 
-**Pros**: true Jarvis-style Lazy mode with one click; local answers about any session's status, progress and last update; writes structured goal/task prompts itself and queues them without ever interrupting or steering the agent; summary-only speech by default with full reply on request; Auto/Manual replies with Play buttons on every reply; Lazy panel with conversation log; `/lazy`, `/look`, `/brief` slash commands that always respond; uses the current model, tools and context; per-session voices/queue/stop; local-first, no API keys or cloud; MIT, readable, zero runtime npm dependencies.
+**Pros:** real Jarvis-style Lazy mode with hotkey; local answers about sessions/progress; full practical OpenCode control (models, agent modes, files, sessions, projects, panels, queue); prompts written and queued without automatic interruption; destructive actions only after explicit confirmation; multi-turn clarifications; cross-session memory; summary-only speech with full reply on request; Auto/Manual Play buttons; Lazy panel with conversation log; `/lazy`, `/look`, `/brief`; subtle chimes, “Listening to you…” presence; uses the current model and tools; per-session local Piper/SAPI voices; local-first, no API keys/cloud; MIT, zero runtime npm dependencies.
 
-**Cons**: depends on OpenCode's built-in `prompt.dictate`/Hex; 2.2 s pause can end a slow sentence early (countdown warns you); router is rule-based, so unusual phrasings may be treated as an agent instruction (a follow-up "cancel" will not undo a queued prompt; you can manage the inbox); progress is only quantitative when the reply contains a checklist or percentage, otherwise Lazy reports status and the last update without inventing a number; Desktop GUI plugin API is experimental (contract 1.22, OpenCode Desktop 2.6.x); one Lazy-mode session per window, switching sessions hangs up; Windows-first voices (macOS/Linux fallbacks basic); Piper adds ~290 MB and latency; English-centric; no always-on wake word; npm publishing / OpenDock listing pending maintainer `npm login`.
+**Cons:** **no always-on “Hey Lazy” background wake word / true echo cancellation** — uses hotkey `Mod+Alt+L` (plus prefix inside Lazy mode) and pauses listening while speaking; router is rule-based, so unusual phrasings may be treated as instructions (it asks a clarifying question only for clearly vague ones); progress is quantitative only when the reply has a checklist or percentage; file attach/browse relies on local paths/daemon and OpenCode's `AttachFile` (files outside the workspace may be refused); one Lazy-mode session per window (it follows voice session switches/new sessions/projects); depends on built-in Hex dictation and experimental Desktop plugin API (contract 1.22, 2.6.x); changing models/agents only affects the active composer/session; Windows-first voices; Piper adds ~290 MB/latency; English-centric; npm publishing/OpenDock listing pending `npm login`.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| No Call / Auto / Voice pills, no Lazy panel or slash commands | Settings → Extensions → Plugins → enable/Reload **Lazy** (approve `network` + `server-write`) or restart OpenCode Desktop. |
-| “Voice call can't start” | Built-in Hex dictation is unavailable: make sure Hex is running and dictation works in Desktop. |
-| Agent did not receive my instruction | Check the toast/panel reply. If it says "I couldn't send that to the agent: …" the local server API rejected the prompt. If it says "Nothing heard yet", Lazy did not catch words. Lazy drafts can be inspected in the session's inbox in OpenCode. |
-| Lazy answers instead of giving the instruction to the agent | Questions that start with look at / check / tell me / what is / how much / status / progress and mention a session or project are treated as status questions. Phrase tasks as instructions ("add…", "fix…", "tell the agent to…"). |
-| Replies are silent | Check the mode pill (Auto vs Manual); in Manual press Play. `lazy status`; `lazy voice`; `lazy test`. |
-| Everything is silent in Auto | Daemon offline (`lazy daemon start`), Voice off, or Lazy mode is active on another session. |
-| HUD/panel says daemon offline | `lazy daemon start`; `lazy logs`. |
-| Piper slow/failing | `lazy voice zira` (SAPI); check `%LOCALAPPDATA%\lazy\piper\venv` and `voices`; `ffplay` on PATH. |
-| Lazy mode ended unexpectedly | Switching sessions, 60 s of silence, or saying "Lazy, stop" ends it. Toasts explain each. The agent keeps working regardless. |
-| Old folder still exists | `%LOCALAPPDATA%\opencode-voice` is kept for migration; after confirming `%LOCALAPPDATA%\lazy` works, you may delete it. |
+| No pills / Lazy panel / slash commands | Settings → Extensions → Plugins → enable/Reload **Lazy** (approve `network` + `server-write`) or restart Desktop. |
+| Hotkey does nothing | Default is `Mod+Alt+L`; check Settings → Shortcuts for a conflict or rebind it. |
+| “Voice call can't start” | Hex dictation unavailable — make sure Hex is running and dictation works. |
+| “I couldn't switch to … mode” | That agent isn't selectable in this composer; try build or plan. |
+| “I couldn't find a model matching …” | Say “list models” and use a name/provider from the catalog. |
+| Attach fails | Use a path inside the current workspace or a folder you can browse; external paths may be refused by `AttachFile`. |
+| Agent received nothing | Check the toast: “I couldn't send that to the agent: …” means the server rejected the prompt. If Lazy asked a clarification, answer it first. |
+| Cancel didn't stop the agent | Interrupting requires two steps: “cancel the agent” then **“confirm cancel”**. Queued items stay unless removed separately. |
+| Replies silent | Mode pill (Auto/Manual), `lazy status`, `lazy test`; enable Voice. |
+| HUD says daemon offline | `lazy daemon start`; `lazy logs`. Folder browse/find/attach and chimes need the daemon too. |
+| No chimes | `POST /config { chimes: true }` or edit config; ffplay or Windows SoundPlayer is used. |
+| Piper slow/failing | `lazy voice zira`; check `%LOCALAPPDATA%\lazy\piper`; `ffplay` on PATH. |
 
 ## License
 

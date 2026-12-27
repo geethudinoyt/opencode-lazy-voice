@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const APP = "lazy";
-export const VERSION = "4.1.0";
+export const VERSION = "4.2.0";
 export const DEFAULT_PORT = 47654;
 /** Folder name used before the Lazy rename (migrated on first run). */
 const LEGACY_APP = "opencode-voice";
@@ -20,6 +20,7 @@ export const DEFAULTS = Object.freeze({
   announceCode: false, // say "Code block." where a block was dropped
   maxChars: 12000, // truncate very long responses
   idleExitMinutes: 30, // 0 = stay running forever
+  chimes: true, // subtle synthesized presence chimes (start / end / notify / confirm)
   port: DEFAULT_PORT,
   // Per-session overrides: { [sessionID]: { voice?, rate?, volume?, speakMode? } }
   sessionPrefs: {},
@@ -131,6 +132,7 @@ export function normalizeConfig(input = {}, base = DEFAULTS) {
     announceCode: merged.announceCode === true,
     maxChars: clampInt(merged.maxChars, 200, 100000, 12000),
     idleExitMinutes: clampInt(merged.idleExitMinutes, 0, 1440, 30),
+    chimes: merged.chimes !== false,
     port: clampInt(merged.port, 1, 65535, DEFAULT_PORT),
     sessionPrefs: normalizeSessionPrefs(merged.sessionPrefs),
   };

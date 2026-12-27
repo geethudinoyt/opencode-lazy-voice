@@ -122,11 +122,27 @@ export default plugin.defineWindow((ctx) => {
   const App = ctx.GetService("App");
   let Layout = null;
   let Timeline = null;
+  let Tabs = null;
+  let Models = null;
+  let StoreSvc = null;
   try {
     Layout = ctx.GetService("Layout");
   } catch (e) {}
   try {
     Timeline = ctx.GetService("Timeline");
+  } catch (e) {}
+  try {
+    Tabs = ctx.GetService("Tabs");
+  } catch (e) {}
+  try {
+    Models = ctx.GetService("Models");
+  } catch (e) {}
+  try {
+    StoreSvc = ctx.GetService("Store");
+  } catch (e) {}
+  let storeValue = null;
+  try {
+    if (StoreSvc && typeof StoreSvc.Value === "function") storeValue = StoreSvc.Value("lazy.memory.v2", null);
   } catch (e) {}
 
   const opts = ctx.options || {};
@@ -146,6 +162,10 @@ export default plugin.defineWindow((ctx) => {
     messages: new Map(), // `${sessionID}::${messageID}` -> { parts, full, fetching, failed }
     lazyLog: [], // Jarvis conversation shown in the Lazy panel ({ role, text, at })
     pendingPlay: null, // { sessionId, messageId, at } while a manual Play request is in flight
+    memory: { preferredVoice: null, goals: [], projects: [], history: [] }, // cross-session memory via Store
+    pendingDialog: null, // { kind, at, ... } confirmations / clarifications waiting for the next reply
+    lastPick: null, // { kind: "listing" | "matches", dir, entries, at } for "attach number two"
+    greetCount: 0,
   };
 
   function now() {
@@ -391,6 +411,7 @@ export default plugin.defineWindow((ctx) => {
     const next = choices[(idx + 1) % choices.length];
     const r = await postConfig({ sessionID: sid, voice: next === "" ? "default" : next });
     if (r.ok) {
+      setPreferredVoice(next);
       say("Voice for this session: " + voiceShort(next), next === "" ? "System default SAPI voice." : next.indexOf("piper:") === 0 ? "Piper neural voice, local." : "Windows SAPI voice.");
     } else {
       warn("Couldn't change this session's voice", r.error || "Lazy daemon isn't reachable.");
@@ -633,6 +654,624 @@ export default plugin.defineWindow((ctx) => {
     }
     await playMessage(sessionId, messageId);
   }
+
+  // ---------- chimes, cross-session memory, models, agents, filesystem, queue and session helpers ----------
+  state.memory = loadMemory();
+
+  async function chime(kind) {
+    try {
+      await callDaemon("/chime", "POST", { kind: kind || "notify" });
+    } catch (e) {}
+  }
+
+  function sanitizeMemory(m) {
+    const out = { preferredVoice: null, goals: [], projects: [], history: [] };
+    if (!m || typeof m !== "object") return out;
+    if (typeof m.preferredVoice === "string") out.preferredVoice = m.preferredVoice.slice(0, 80);
+    if (Array.isArray(m.goals)) {
+      for (const g of m.goals) {
+        if (!g || typeof g.text !== "string" || !g.text.trim()) continue;
+        out.goals.push({ text: g.text.slice(0, 500), title: String(g.title || "").slice(0, 140), at: Number(g.at) || 0, sessionId: String(g.sessionId || "") });
+        if (out.goals.length >= 20) break;
+      }
+    }
+    if (Array.isArray(m.projects)) {
+      for (const p of m.projects) {
+        if (!p || typeof p.directory !== "string" || !p.directory.trim()) continue;
+        out.projects.push({ directory: p.directory.slice(0, 400), title: String(p.title || "").slice(0, 160), at: Number(p.at) || 0, count: Math.max(1, Number(p.count) || 1) });
+        if (out.projects.length >= 12) break;
+      }
+    }
+    if (Array.isArray(m.history)) {
+      for (const h of m.history) {
+        if (!h || typeof h.text !== "string") continue;
+        out.history.push({ role: h.role === "user" ? "user" : "lazy", text: h.text.slice(0, 500), at: Number(h.at) || 0 });
+        if (out.history.length >= 20) break;
+      }
+    }
+    return out;
+  }
+  function loadMemory() {
+    let raw = null;
+    try {
+      raw = storeValue ? storeValue.Get() : null;
+    } catch (e) {}
+    return sanitizeMemory(raw);
+  }
+  function persistMemory() {
+    try {
+      if (storeValue) storeValue.Set(sanitizeMemory(state.memory));
+    } catch (e) {}
+  }
+  function rememberGoal(text, title, sessionId) {
+    const t = String(text || "").trim();
+    if (!t) return;
+    state.memory.goals = [{ text: t, title: String(title || ""), at: now(), sessionId: String(sessionId || "") }].concat(state.memory.goals || []).slice(0, 20);
+    persistMemory();
+  }
+  function rememberProject(directory, title) {
+    const dir = String(directory || "").trim();
+    if (!dir) return;
+    const key = dir.replace(/[\\/]+$/, "").toLowerCase();
+    const prev = (state.memory.projects || []).find(function (p) {
+      return String(p.directory).replace(/[\\/]+$/, "").toLowerCase() === key;
+    });
+    const rest = (state.memory.projects || []).filter(function (p) {
+      return p !== prev;
+    });
+    const entry = { directory: dir, title: String(title || (prev && prev.title) || "").slice(0, 160), at: now(), count: (prev ? prev.count || 1 : 0) + 1 };
+    state.memory.projects = [entry].concat(rest).slice(0, 12);
+    persistMemory();
+  }
+  function setPreferredVoice(value) {
+    const v = typeof value === "string" ? value : "";
+    if (state.memory.preferredVoice === v) return;
+    state.memory.preferredVoice = v;
+    persistMemory();
+  }
+  async function applyPreferredVoice(sessionId) {
+    if (!sessionId) return false;
+    const prefVoice = state.memory.preferredVoice;
+    if (prefVoice === null || prefVoice === undefined) return false;
+    const pref = sessionPref(sessionId);
+    if (pref && Object.prototype.hasOwnProperty.call(pref, "voice")) return false;
+    if ((sessionVoiceValue(sessionId) || "") === prefVoice) return false;
+    const r = await postConfig({ sessionID: sessionId, voice: prefVoice === "" ? "default" : prefVoice });
+    return !!r.ok;
+  }
+
+  function pendingDialogActive() {
+    const pd = state.pendingDialog;
+    if (!pd) return false;
+    if (now() - (pd.at || 0) > 45000) {
+      state.pendingDialog = null;
+      refresh();
+      return false;
+    }
+    return true;
+  }
+  async function setDialog(dialog) {
+    state.pendingDialog = dialog || null;
+    refresh();
+    if (dialog) await chime("confirm");
+  }
+  function confirmYes(norm) {
+    return /^(?:yes|yep|yeah|yup|confirm|confirmed|affirmative|sure|do it|go ahead|please do)\b/.test(norm) || /\bconfirm\b/.test(norm);
+  }
+  function confirmNo(norm) {
+    return /^(?:no|nope|nah|cancel|forget it|never ?mind|leave it|keep it|stop|abort|don'?t|do not)\b/.test(norm);
+  }
+  const WHOLE_NO_RE = /^(?:no|nope|nah|cancel|forget it|never ?mind|leave it|keep it|stop|abort|don'?t|do not)(?:\s+(?:it|that|this|please))?$/;
+
+  function modelCatalog() {
+    try {
+      if (Models && typeof Models.List === "function") {
+        const list = Models.List();
+        if (Array.isArray(list)) {
+          return list.filter(function (m) {
+            return m && m.providerId && m.modelId;
+          });
+        }
+      }
+    } catch (e) {}
+    return [];
+  }
+  function modelLabelOf(m) {
+    return String((m && (m.name || m.modelId)) || "").trim();
+  }
+  function scoreModel(query, m) {
+    const q = String(query || "").toLowerCase().replace(/\bmodel\b/g, " ").replace(/\s+/g, " ").trim();
+    if (!q) return 0;
+    const cq = compactText(q);
+    const fields = [m.name, m.modelId, m.providerId, m.providerName].map(function (x) {
+      return String(x || "").toLowerCase();
+    });
+    let score = 0;
+    for (const f of fields) {
+      if (!f) continue;
+      if (f === q) score += 20;
+      if (compactText(f) === cq) score += 18;
+      else if (cq.length >= 3 && compactText(f).indexOf(cq) >= 0) score += 10;
+      const toks = q.split(/\s+/).filter(function (w) { return w.length >= 2; });
+      for (const tok of toks) if (f.indexOf(tok) >= 0) score += 3;
+    }
+    return score;
+  }
+  function resolveModel(query) {
+    const list = modelCatalog();
+    const q = String(query || "").trim();
+    if (!list.length) return { ok: false, error: "empty", matches: [] };
+    const scored = list
+      .map(function (m) { return { m: m, score: scoreModel(q, m) }; })
+      .filter(function (x) { return x.score > 0; })
+      .sort(function (a, b) { return b.score - a.score; });
+    if (!scored.length) return { ok: false, error: "none", matches: list };
+    return { ok: true, model: scored[0].m, others: scored.slice(1, 3).map(function (x) { return x.m; }) };
+  }
+  function currentModelInfo() {
+    try {
+      const m = typeof Composer.Model === "function" ? Composer.Model() : null;
+      if (m) return { providerId: m.providerId || "", modelId: m.modelId || "", name: m.name || m.modelId || "current model" };
+    } catch (e) {}
+    return null;
+  }
+  function currentAgent() {
+    try {
+      if (typeof Composer.Agent === "function") {
+        const a = Composer.Agent();
+        if (a) return String(a);
+      }
+    } catch (e) {}
+    return "";
+  }
+  async function fulfillSetModel(query) {
+    const res = resolveModel(query);
+    if (!res.ok) {
+      if (res.error === "empty") return { speech: "I can't see the model catalog from here.", kind: "local" };
+      const names = (res.matches || []).slice(0, 4).map(modelLabelOf).filter(Boolean);
+      return { speech: "I couldn't find a model matching " + query + (names.length ? ". Available models include " + joinNames(names) + "." : "."), kind: "local" };
+    }
+    try {
+      if (typeof Composer.SetModel !== "function") throw new Error("model switching isn't available here");
+      Composer.SetModel(res.model.providerId, res.model.modelId);
+    } catch (e) {
+      return { speech: "I couldn't change the model: " + String((e && e.message) || e), kind: "local" };
+    }
+    const cur = currentModelInfo();
+    const label = modelLabelOf(res.model);
+    const provider = res.model.providerName || res.model.providerId || "";
+    let out = "Switched to " + label + (provider ? " (" + provider + ")" : "") + ".";
+    if (cur && cur.name && cur.name !== label) out += " The composer now shows " + cur.name + ".";
+    return { speech: out, kind: "local", model: label };
+  }
+  async function fulfillSetAgent(name) {
+    const wanted = String(name || "").toLowerCase().replace(/\b(?:agent|mode)\b/g, " ").replace(/\s+/g, " ").trim();
+    const known = { build: "Build", plan: "Plan", general: "General", explore: "Explore" };
+    if (!wanted) {
+      const cur0 = currentAgent();
+      return { speech: cur0 ? "You're in " + (known[cur0] || cur0) + " mode." : "I can't tell which agent mode is active.", kind: "local" };
+    }
+    let ok = false;
+    try {
+      if (typeof Composer.SetAgent === "function") {
+        const tries = [wanted];
+        const cap = wanted.charAt(0).toUpperCase() + wanted.slice(1);
+        if (cap !== wanted) tries.push(cap);
+        for (const cand of tries) {
+          if (Composer.SetAgent(cand)) {
+            ok = true;
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      ok = false;
+    }
+    if (ok) return { speech: "Switched to " + (known[wanted] || wanted) + " mode.", kind: "local" };
+    const cur = currentAgent();
+    return { speech: "I couldn't switch to " + wanted + " mode." + (cur ? " You're in " + (known[cur] || cur) + " mode." : "") + " Try build or plan.", kind: "local" };
+  }
+
+  // ----- files: attach, browse, find -----
+  function basenameOf(p) {
+    return String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
+  }
+  function workspaceDir(sessionId) {
+    try {
+      const sid = sessionId || routedSessionId();
+      const s = sid ? sessionById(sid) : null;
+      if (s && s.directory) return String(s.directory);
+    } catch (e) {}
+    try {
+      if (typeof Composer.Directory === "function") {
+        const d = Composer.Directory();
+        if (d) return String(d);
+      }
+    } catch (e) {}
+    return "";
+  }
+  function guiExpandPath(raw, baseDir) {
+    let p = String(raw == null ? "" : raw).trim().replace(/^["']|["']$/g, "").trim();
+    const base = String(baseDir || "").replace(/[\\/]+$/, "");
+    if (!p) return base || "~";
+    const low = p.toLowerCase();
+    const specials = {
+      "my desktop": "~/Desktop",
+      desktop: "~/Desktop",
+      "my documents": "~/Documents",
+      documents: "~/Documents",
+      "my downloads": "~/Downloads",
+      downloads: "~/Downloads",
+      "my home": "~",
+      "home folder": "~",
+      home: "~",
+      "this project": base || "~",
+      "this folder": base || "~",
+      "current project": base || "~",
+      "current folder": base || "~",
+      "this repo": base || "~",
+      here: base || "~",
+    };
+    if (specials[low] !== undefined) return specials[low];
+    if (p === "~" || p.startsWith("~/") || p.startsWith("~\\") || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("\\\\") || p.startsWith("/")) return p;
+    return base ? base + "/" + p : p;
+  }
+  function entryNames(entries, max) {
+    const n = max || 6;
+    const shown = entries.slice(0, n).map(function (e, i) {
+      return i + 1 + ", " + e.name + (e.isDir ? " (folder)" : "");
+    });
+    return shown.join("; ") + (entries.length > n ? "; and " + (entries.length - n) + " more" : "");
+  }
+  async function daemonFsList(pathStr) {
+    const r = await callDaemon("/fs/list?path=" + encodeURIComponent(pathStr || ""), "GET");
+    if (r.ok && r.data && r.data.ok) return r.data;
+    return { ok: false, error: (r.data && r.data.error) || r.error || "Couldn't read that folder." };
+  }
+  async function daemonFsSearch(dir, q) {
+    const r = await callDaemon("/fs/search?dir=" + encodeURIComponent(dir || "") + "&q=" + encodeURIComponent(q || "") + "&limit=20", "GET");
+    if (r.ok && r.data && r.data.ok) return r.data;
+    return { ok: false, error: (r.data && r.data.error) || r.error || "Couldn't search that folder.", matches: [] };
+  }
+  async function daemonFsMkdir(pathStr) {
+    const r = await callDaemon("/fs/mkdir", "POST", { path: pathStr });
+    if (r.ok && r.data && r.data.ok) return r.data;
+    return { ok: false, error: (r.data && r.data.error) || r.error || "Couldn't create that folder." };
+  }
+  function tryAttach(path) {
+    if (!path || !Composer || typeof Composer.AttachFile !== "function") return null;
+    try {
+      const id = Composer.AttachFile({ path: String(path) });
+      return id || null;
+    } catch (e) {
+      return null;
+    }
+  }
+  async function fulfillAttachFile(query, ctx) {
+    const ws = workspaceDir(ctx && ctx.sessionId);
+    const raw = cleanInstruction(stripWake(query))
+      .replace(/^(?:the\s+)?(?:file|folder)\s+/i, "")
+      .replace(/^["']|["']$/g, "")
+      .trim();
+    if (!raw) return { speech: "Which file should I attach? Say, attach file, and the path.", kind: "local" };
+    const expanded = guiExpandPath(raw, ws);
+    const candidates = [];
+    if (expanded && expanded !== raw) candidates.push(expanded);
+    candidates.push(raw);
+    if (ws) candidates.push(ws.replace(/[\\/]+$/, "") + "/" + raw);
+    for (const cand of candidates) {
+      const id = tryAttach(cand);
+      if (id) return { speech: "Attached " + basenameOf(cand) + " to the prompt.", kind: "local" };
+    }
+    if (ws) {
+      const found = await daemonFsSearch(ws, basenameOf(raw));
+      if (found.ok && found.matches && found.matches.length) {
+        const files = found.matches.filter(function (x) { return !x.isDir; });
+        if (files.length === 1) {
+          if (tryAttach(files[0].path)) return { speech: "Found and attached " + files[0].name + " to the prompt.", kind: "local" };
+        }
+        if (files.length > 1) {
+          state.lastPick = { kind: "matches", dir: ws, entries: files, at: now() };
+          refresh();
+          return { speech: "I couldn't attach that exact path, but I found " + files.length + " files: " + entryNames(files, 4) + ". Say attach number one to add one.", kind: "local" };
+        }
+      }
+    }
+    return { speech: "I couldn't find a file called " + raw + " to attach.", kind: "local" };
+  }
+  async function fulfillBrowse(query, ctx) {
+    const ws = workspaceDir(ctx && ctx.sessionId);
+    let raw = cleanInstruction(stripWake(query || ""));
+    raw = raw.replace(/^(?:in|inside|at|my|the)\s+/i, "").trim();
+    let targetRaw = raw;
+    if (state.lastPick && state.lastPick.kind === "listing" && raw) {
+      const hit = state.lastPick.entries.find(function (e) {
+        return e.isDir && e.name.toLowerCase() === raw.toLowerCase();
+      });
+      if (hit) targetRaw = hit.path;
+    }
+    const target = guiExpandPath(targetRaw || ws || "~", ws);
+    const data = await daemonFsList(target);
+    if (!data.ok) return { speech: "I couldn't open " + target + ": " + data.error, kind: "local" };
+    state.lastPick = { kind: "listing", dir: data.path, entries: data.entries || [], at: now() };
+    refresh();
+    const entries = data.entries || [];
+    const dirs = entries.filter(function (e) { return e.isDir; }).length;
+    const files = entries.length - dirs;
+    const base = basenameOf(data.path) || data.path;
+    if (!entries.length) return { speech: base + " is empty.", kind: "local" };
+    let out = base + " has " + dirs + " folder" + (dirs === 1 ? "" : "s") + " and " + files + " file" + (files === 1 ? "" : "s") + ". Numbers: " + entryNames(entries, 6) + ".";
+    out += " Say attach number three, or browse a folder name.";
+    return { speech: out, kind: "local" };
+  }
+  async function fulfillFindFiles(query, ctx) {
+    const ws = workspaceDir(ctx && ctx.sessionId);
+    let q = cleanInstruction(stripWake(query || ""));
+    q = q.replace(/\s+in\s+(?:this|the current|my|the)?\s*(?:project|folder|workspace|repo)$/i, "").trim();
+    if (!q) return { speech: "What file name should I look for?", kind: "local" };
+    if (!ws) return { speech: "I don't know which folder to search yet.", kind: "local" };
+    const data = await daemonFsSearch(ws, q);
+    if (!data.ok) return { speech: "I couldn't search this project: " + data.error, kind: "local" };
+    const matches = (data.matches || []).filter(function (m) { return !m.isDir; });
+    if (!matches.length) return { speech: "I couldn't find any files matching " + q + " in this project.", kind: "local" };
+    state.lastPick = { kind: "matches", dir: ws, entries: matches, at: now() };
+    refresh();
+    return { speech: "I found " + matches.length + " file" + (matches.length === 1 ? "" : "s") + ": " + entryNames(matches, 5) + ". Say attach number one to add one.", kind: "local" };
+  }
+  async function fulfillAttachPick(indexRaw) {
+    const words = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+    const key = String(indexRaw || "").toLowerCase();
+    const n = /^\d+$/.test(key) ? Number(key) : words[key];
+    if (!n || !state.lastPick || !state.lastPick.entries || !state.lastPick.entries.length) return { speech: "I don't have a list yet. Say browse this project, or find files named something, first.", kind: "local" };
+    const entry = state.lastPick.entries[n - 1];
+    if (!entry) return { speech: "There are only " + state.lastPick.entries.length + " entries in that list.", kind: "local" };
+    if (entry.isDir) return { speech: entry.name + " is a folder. Say browse " + entry.name + " to look inside.", kind: "local" };
+    const id = tryAttach(entry.path) || tryAttach(entry.rel);
+    if (!id) return { speech: "I couldn't attach " + entry.name + ". It may be outside the workspace.", kind: "local" };
+    return { speech: "Attached " + entry.name + " to the prompt.", kind: "local" };
+  }
+
+  // ----- sessions: switch, create, new project -----
+  function routedObj() {
+    try {
+      return Sessions && typeof Sessions.Routed === "function" ? Sessions.Routed() || null : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function openTabSession(sessionId) {
+    if (!Tabs || typeof Tabs.Open !== "function") return false;
+    try {
+      Tabs.Open({ sessionId: String(sessionId), focus: true });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function waitRoutedTo(sessionId, timeoutMs) {
+    const id = String(sessionId);
+    const loops = Math.max(1, Math.ceil((timeoutMs || 1500) / 60));
+    for (let i = 0; i < loops; i++) {
+      const r = routedObj();
+      if (r && String(r.id) === id) return true;
+      await task.wait(0.06);
+    }
+    return false;
+  }
+  async function teardownCallQuietly(call) {
+    if (!call) return;
+    if (state.call === call) state.call = null;
+    refresh();
+    if (call.dictationOn) {
+      try {
+        Commands.Run("prompt.dictate");
+      } catch (e) {}
+      call.dictationOn = false;
+    }
+    if ((call.phase === "listening" || call.phase === "handling") && safeText() !== call.baseText) setComposerText(call.baseText);
+    try {
+      await callDaemon("/stop", "POST", call.sessionId ? { sessionID: call.sessionId, reason: "session-switch" } : { reason: "session-switch" });
+    } catch (e) {}
+    if (call.sessionId) {
+      try {
+        await callDaemon("/call", "POST", { sessionID: call.sessionId, active: false });
+      } catch (e) {}
+    }
+    state.healthSig = "";
+    await refreshHealth();
+  }
+  async function startLazyInSession(session) {
+    try {
+      await startCall({ sessionId: String(session.id), directory: session.directory || "" });
+    } catch (e) {}
+    return !!(state.call && state.call.sessionId === String(session.id));
+  }
+  async function switchToSession(session, keepLazy) {
+    const targetId = String(session.id);
+    const wasCall = !!state.call;
+    if (routedSessionId() === targetId) return { ok: true, already: true, lazyRestarted: wasCall };
+    if (wasCall) await teardownCallQuietly(state.call);
+    if (!openTabSession(targetId)) return { ok: false, error: "This window can't open sessions." };
+    await waitRoutedTo(targetId, 1600);
+    rememberProject(session.directory || "", session.title || "");
+    let lazyRestarted = false;
+    if (wasCall && keepLazy !== false) lazyRestarted = await startLazyInSession(session);
+    refresh();
+    return { ok: true, already: false, lazyRestarted: lazyRestarted };
+  }
+  async function createSessionOnServer(directory, title) {
+    if (!Server || typeof Server.RequestAsync !== "function") return { ok: false, error: "The OpenCode server API isn't available." };
+    const body = { title: title || "New session" };
+    if (directory) body.location = { directory: directory };
+    const paths = ["/api/session", "/session"];
+    let lastErr = "The server didn't create a session.";
+    for (let i = 0; i < paths.length; i++) {
+      try {
+        const res = await Server.RequestAsync("POST", paths[i], body);
+        if (res && res.ok === true) {
+          let payload = res.json;
+          if (payload === undefined && typeof res.text === "string" && res.text) {
+            try {
+              payload = JSON.parse(res.text);
+            } catch (e) {
+              payload = null;
+            }
+          }
+          const data = payload && payload.data !== undefined ? payload.data : payload;
+          if (data && data.id) return { ok: true, session: { id: String(data.id), title: String(data.title || title || "New session"), directory: directory || "" } };
+          lastErr = "The server returned no session id.";
+        } else {
+          if (res && (res.status === 404 || res.status === 405) && i === 0) continue;
+          lastErr = (res && (res.error || (res.text && String(res.text).slice(0, 140)))) || "request failed";
+        }
+        break;
+      } catch (e) {
+        lastErr = String((e && e.message) || e);
+      }
+    }
+    return { ok: false, error: lastErr };
+  }
+  async function fulfillNewSession(title) {
+    const routed = routedObj();
+    const sid = routed && routed.id ? String(routed.id) : routedSessionId();
+    const s = sid ? sessionById(sid) : null;
+    const directory = (s && s.directory) || workspaceDir(sid) || "";
+    const t = cleanInstruction(title || "") || "New session";
+    const wasCall = !!state.call;
+    const created = await createSessionOnServer(directory, t);
+    if (!created.ok) return { speech: "I couldn't create a new session: " + created.error, kind: "local" };
+    const ns = created.session;
+    if (wasCall) await teardownCallQuietly(state.call);
+    const opened = openTabSession(ns.id);
+    if (opened) await waitRoutedTo(ns.id, 1600);
+    if (directory) rememberProject(directory, t);
+    let lazyRestarted = false;
+    let out = "Started a new session" + (t !== "New session" ? " called " + t : "") + (directory ? " in " + directory : "") + ".";
+    if (!opened) out += " It was created, but this window couldn't switch to it automatically.";
+    if (wasCall && opened) {
+      lazyRestarted = await startLazyInSession({ id: ns.id, directory: directory, title: t });
+      if (lazyRestarted) out += " Lazy mode is listening there.";
+    }
+    return { speech: out, kind: "switched", sessionId: ns.id, lazyRestarted: lazyRestarted };
+  }
+  async function fulfillNewProject(c) {
+    const titleRaw = cleanInstruction(c && c.title ? c.title : "");
+    let pathRaw = cleanInstruction(c && c.path ? c.path : "");
+    if (!pathRaw) {
+      await setDialog({ kind: "clarify-project", at: now(), title: titleRaw });
+      const slug = titleRaw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "my-lab";
+      return { speech: "Where should I create the project? Give me a folder path, like D:\\projects\\" + slug + ".", kind: "confirm" };
+    }
+    const base = workspaceDir(routedSessionId());
+    const full = guiExpandPath(pathRaw, base);
+    const mk = await daemonFsMkdir(full);
+    if (!mk.ok) return { speech: "I couldn't create the folder " + full + ": " + mk.error, kind: "local" };
+    const projectPath = String(mk.path || full);
+    const title = titleRaw || basenameOf(projectPath) || "New project";
+    const wasCall = !!state.call;
+    const created = await createSessionOnServer(projectPath, title);
+    if (!created.ok) return { speech: "I created the folder " + projectPath + ", but I couldn't start a session there: " + created.error, kind: "local" };
+    const ns = created.session;
+    if (wasCall) await teardownCallQuietly(state.call);
+    const opened = openTabSession(ns.id);
+    if (opened) await waitRoutedTo(ns.id, 1600);
+    rememberProject(projectPath, title);
+    let lazyRestarted = false;
+    let out = "Created project folder " + projectPath + " and started a session called " + title + ".";
+    if (!opened) out += " This window couldn't switch to it automatically.";
+    if (wasCall && opened) {
+      lazyRestarted = await startLazyInSession({ id: ns.id, directory: projectPath, title: title });
+      if (lazyRestarted) out += " Lazy mode is listening there.";
+    }
+    return { speech: out, kind: "switched", sessionId: ns.id, lazyRestarted: lazyRestarted };
+  }
+
+  // ----- queue (OpenCode inbox) + confirmed interrupt -----
+  async function fetchInboxItems(sessionId) {
+    const sid = String(sessionId || routedSessionId() || "");
+    if (!sid) return { ok: false, error: "No session is active.", items: [] };
+    if (!Server || typeof Server.RequestAsync !== "function") return { ok: false, error: "The OpenCode server API isn't available.", items: [] };
+    try {
+      const res = await Server.RequestAsync("GET", "/api/session/" + encodeURIComponent(sid) + "/inbox");
+      if (!res || res.ok === false) return { ok: false, error: (res && (res.error || res.text)) || "request failed", items: [] };
+      let payload = res.json;
+      if (payload === undefined && typeof res.text === "string" && res.text) {
+        try {
+          payload = JSON.parse(res.text);
+        } catch (e) {
+          payload = null;
+        }
+      }
+      const data = payload && Array.isArray(payload.data) ? payload.data : Array.isArray(payload) ? payload : [];
+      const items = data
+        .map(function (it) {
+          return { id: String((it && it.id) || ""), type: String((it && it.type) || ""), text: String((it && it.payload && it.payload.text) || ""), delivery: (it && it.delivery) || "" };
+        })
+        .filter(function (it) {
+          return !!it.id;
+        });
+      return { ok: true, sessionId: sid, items: items };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e), items: [] };
+    }
+  }
+  async function doRemoveQueuedItem(pd) {
+    try {
+      const res = await Server.RequestAsync("DELETE", "/api/session/" + encodeURIComponent(pd.sessionId) + "/inbox/" + encodeURIComponent(pd.itemId));
+      if (res && (res.ok === true || res.status === 204 || res.status === 200)) return { speech: "Removed that queued task.", kind: "local" };
+      return { speech: "I couldn't remove that queued task: " + ((res && (res.error || res.text)) || "request failed"), kind: "local" };
+    } catch (e) {
+      return { speech: "I couldn't remove that queued task: " + String((e && e.message) || e), kind: "local" };
+    }
+  }
+  async function doStopAgent(sessionId, title) {
+    const sid = String(sessionId || routedSessionId() || "");
+    if (!sid) return { speech: "No session is active.", kind: "local" };
+    let ok = false;
+    let err = "";
+    try {
+      if (Server && typeof Server.RequestAsync === "function") {
+        const res = await Server.RequestAsync("POST", "/api/session/" + encodeURIComponent(sid) + "/interrupt", {});
+        if (res && res.ok === true) ok = true;
+        else err = (res && (res.error || res.text)) || "request failed";
+      }
+    } catch (e) {
+      err = String((e && e.message) || e);
+    }
+    if (!ok) {
+      try {
+        ok = !!Commands.Run("prompt.stop");
+      } catch (e) {}
+    }
+    if (ok) {
+      if (state.call && state.call.sessionId === sid) {
+        state.call.agentBusy = false;
+        refresh();
+      }
+      return { speech: "Interrupted the agent's current run" + (title ? " in " + title : "") + ". Queued items are untouched.", kind: "local" };
+    }
+    return { speech: "I couldn't interrupt the agent" + (err ? ": " + err : "."), kind: "local" };
+  }
+  async function fulfillQueueList() {
+    const r = await fetchInboxItems(routedSessionId());
+    if (!r.ok) return { speech: "I couldn't read the queue: " + r.error, kind: "local" };
+    const items = r.items.filter(function (it) { return it.type === "user" && it.text.trim(); });
+    if (!items.length) return { speech: "The queue is empty — the agent has nothing waiting.", kind: "local" };
+    const labels = items.slice(0, 5).map(function (it, i) {
+      return i + 1 + ", " + gTruncate(it.text.replace(/\s+/g, " "), 70);
+    });
+    return { speech: "There are " + items.length + " queued item" + (items.length === 1 ? "" : "s") + ": " + labels.join("; ") + ". Say remove the last queued task to delete one — I'll ask you to confirm.", kind: "local" };
+  }
+  async function fulfillQueueRemove() {
+    const r = await fetchInboxItems(routedSessionId());
+    if (!r.ok) return { speech: "I couldn't read the queue: " + r.error, kind: "local" };
+    const items = r.items.filter(function (it) { return it.type === "user" && it.text.trim(); });
+    if (!items.length) return { speech: "Nothing is queued for the agent.", kind: "local" };
+    const last = items[items.length - 1];
+    await setDialog({ kind: "confirm-queue-remove", at: now(), sessionId: r.sessionId, itemId: last.id, text: last.text });
+    return { speech: "The last queued task says: \"" + gTruncate(last.text.replace(/\s+/g, " "), 80) + "\". Say confirm to remove it, or no to keep it.", kind: "confirm" };
+  }
+
 
   // ---------- Lazy conversation log / Jarvis routing ----------
   const SPEECH_GRACE_MS = 500;
@@ -1143,40 +1782,129 @@ export default plugin.defineWindow((ctx) => {
     for (const re of patterns) q = q.replace(re, " ");
     return q.replace(/[^a-z0-9._\-\s]/g, " ").replace(/\s+/g, " ").trim();
   }
+  function isVagueInstruction(t) {
+    return /^(?:do (?:it|that|this|the thing|something)|handle (?:it|that|this)|fix (?:it|that|this)|change (?:it|that|this)|update (?:it|that|this)|make (?:it|that) (?:better|work|good|nice)|finish (?:it|that)|continue|go on|keep going|work on (?:it|that|this)|improve (?:it|that)|sort (?:it|that) out|take care of (?:it|that)|same thing|again|next)$/.test(t);
+  }
+  function stripSearchTail(q) {
+    return cleanInstruction(String(q || "").replace(/\s+in\s+(?:this|the current|my|the)?\s*(?:project|folder|workspace|repo)$/i, "").trim());
+  }
+  function parseProjectRest(rest) {
+    let s = String(rest || "").trim();
+    let title = "";
+    let p = "";
+    let m = s.match(/^(?:called|named|titled)\s+(.+?)\s+(?:in|at)\s+(.+)$/i);
+    if (m) {
+      title = m[1];
+      p = m[2];
+    } else if ((m = s.match(/^(?:in|at)\s+(.+)$/i))) {
+      p = m[1];
+    } else if ((m = s.match(/^(?:called|named|titled)\s+(.+)$/i))) {
+      title = m[1];
+    } else if ((m = s.match(/^(.+?)\s+(?:in|at)\s+(.+)$/i))) {
+      title = m[1];
+      p = m[2];
+    } else if (s) {
+      title = s;
+    }
+    return { title: cleanInstruction(title), path: cleanInstruction(p) };
+  }
+
   function classifyUtterance(raw) {
     const original = String(raw == null ? "" : raw).trim();
+    const s = stripWake(original);
     const t = normalizeUtterance(original);
     if (!t) return { type: "greet" };
     if (/^(?:stop|stop listening|hang up|end(?: the)? call|quit|goodbye|bye|that's all|thats all|that's it|thats it|go to sleep|sleep)$/.test(t)) return { type: "end" };
-    if (/^(?:cancel|cancel that|cancel it|abort)$/.test(t)) return { type: "no-cancel" };
+    if (/^(?:yes|confirm|confirmed|affirmative|no|nope)$/.test(t)) return { type: "nothing-pending" };
+    if (/^(?:cancel|cancel that|cancel it|abort|never ?mind)$/.test(t)) return { type: "help-cancel" };
     if (/^(?:help|what can you do|how do (?:i|you) (?:use you|work)|who are you|what are you)$/.test(t)) return { type: "help" };
+    if (/^(?:hello|hi|hey|hiya|hey there|good (?:morning|afternoon|evening)|how are you|are you there|you there)$/.test(t)) return { type: "greet" };
+    if (/^(?:(?:open|show)\s+(?:the\s+)?(?:lazy(?:\s+(?:panel|chat|sidebar))?|panel)|open\s+lazy)$/.test(t)) return { type: "open-panel" };
+    if (/^(?:close|hide)\s+(?:the\s+)?(?:lazy(?:\s+(?:panel|chat|sidebar))?|panel)$/.test(t)) return { type: "close-panel" };
+    if (/^(?:what(?:'s| is) (?:in |on )?(?:the )?queue|what(?:'s| is) queued|show (?:me )?(?:the )?queue|list (?:the )?queue|queue|any queued (?:tasks|prompts|items|work))$/.test(t)) return { type: "queue-list" };
+    if (/^(?:(?:remove|delete|cancel|clear|drop)\s+(?:the\s+)?(?:last\s+|latest\s+)?(?:queued|queue)(?:\s+(?:task|prompt|item|message|work))?|remove the last queued(?: task| item| prompt)?|clear the queue|empty the queue)$/.test(t)) return { type: "queue-remove" };
+    if (/^(?:cancel|stop|abort|interrupt|halt)\s+(?:the\s+)?(?:agent|current\s+(?:task|run|job|work)|running\s+(?:task|run|job|work)|turn|work)$/.test(t)) return { type: "agent-stop" };
+    if (/^(?:what were my (?:recent |last )?goals|my goals|remembered goals|recent goals|what did i ask you to do|what did i ask for|what have i asked you to do|what have i asked for)$/.test(t)) return { type: "memory-goals" };
+    if (/^(?:my projects|recent projects|remembered projects|what projects do you remember|what were my (?:recent )?projects)$/.test(t)) return { type: "memory-projects" };
+    if (/^(?:what do you remember|what have you remembered|show me your memory|what do you remember about me)$/.test(t)) return { type: "memory-all" };
     if (/^(?:what|which) model(?: are you using| is this| is (?:this|the) session using)?$/.test(t) || t === "what are you running on") return { type: "model" };
+    if (/^(?:list|show|what)\s+(?:the\s+|are(?: the| our| my)?\s+)?(?:available\s+)?models(?:\s+are available)?$/.test(t) || t === "models") return { type: "list-models" };
+    let m = s.match(/^(?:please\s+)?(?:switch|change|set|use)\s+(?:the\s+)?model\s+(?:to\s+)?(.+)$/i);
+    if (m && m[1].trim()) return { type: "set-model", query: cleanInstruction(m[1]) };
+    m = s.match(/^(?:switch|change|go|move)\s+to\s+(?:the\s+)?model\s+(.+)$/i);
+    if (m) return { type: "set-model", query: cleanInstruction(m[1]) };
+    m = s.match(/^(?:use|switch to|change to|run on)\s+(?:the\s+)?(.+?)\s+model$/i);
+    if (m) return { type: "set-model", query: cleanInstruction(m[1]) };
+    m = s.match(/^model\s*[:,]?\s*(.+)$/i);
+    if (m) return { type: "set-model", query: cleanInstruction(m[1]) };
+    if (/^(?:what|which) (?:agent|mode)(?: am i in| is this| are you using| are we in| is active)?$/.test(t) || t === "current mode" || t === "current agent") return { type: "agent-info" };
+    m = s.match(/^(?:switch to |use |enable |change to |go to |set (?:the )?(?:agent|mode) to |switch (?:the )?(?:agent|mode) to )?(plan|build|general|explore)(?: mode| agent)?$/i);
+    if (m) return { type: "set-agent", name: m[1].toLowerCase() };
+    m = s.match(/^(?:switch|change|set|use)\s+(?:the\s+)?(?:agent|mode)\s+(?:to\s+)?([a-zA-Z][\w-]*)$/i);
+    if (m) return { type: "set-agent", name: m[1].toLowerCase() };
     if (/^(?:switch|next|change)(?: the| my)? voice$/.test(t) || t === "next voice") return { type: "voice-next" };
-    let mm = t.match(/^(?:switch to |use |go |set (?:the )?(?:reply )?mode to |change (?:the )?(?:reply )?mode to )?(auto|automatic|manual)(?: mode| replies)?$/);
-    if (mm) return { type: "set-mode", mode: /manual/.test(mm[1]) ? "manual" : "auto" };
+    let mm = t.match(/^(?:switch to |use |go |set (?:the )?)?(auto|automatic|manual)(?: mode| replies)?$/);
+    if (mm && !/^(?:switch to|use|go to)\s+(?:auto|manual)\s+(?:model|agent)$/.test(t)) return { type: "set-mode", mode: /manual/.test(mm[1]) ? "manual" : "auto" };
+    if (/^(?:list|show|what are(?: my)?)(?: the)? sessions|^(?:my )?sessions|recent sessions$/.test(t)) return { type: "list-sessions" };
+    m = s.match(/^(?:create|start|make|new)\s+(?:a\s+)?(?:new\s+)?project\b(.*)$/i);
+    if (m) {
+      const parsed = parseProjectRest(m[1] || "");
+      return { type: "new-project", path: parsed.path, title: parsed.title };
+    }
+    m = s.match(/^(?:start|create|make|open|begin)\s+(?:a\s+)?(?:new|another)\s+(?:session|chat|conversation)(?:\s+(?:called|named|titled)\s+(.+))?$/i);
+    if (m) return { type: "new-session", title: cleanInstruction(m[1] || "") };
+    m = s.match(/^new\s+(?:session|chat|conversation)(?:\s+(?:called|named|titled)\s+(.+))?$/i);
+    if (m) return { type: "new-session", title: cleanInstruction(m[1] || "") };
+    m = s.match(/^(?:switch to|open|go to|load)\s+(?:the\s+)?(.+?)\s+(?:session|project)$/i);
+    if (m && !/^(?:lazy|new)$/i.test(m[1].trim())) return { type: "switch-session", query: cleanInstruction(m[1]) };
+    m = s.match(/^(?:switch to|open|go to|load)\s+(?:the\s+)?(?:session|project)\s+(.+)$/i);
+    if (m) return { type: "switch-session", query: cleanInstruction(m[1]) };
+    m = s.match(/^(?:switch|change)\s+(?:the\s+)?session\s+(?:to\s+)?(.+)$/i);
+    if (m) return { type: "switch-session", query: cleanInstruction(m[1]) };
+    if (/^(?:browse|explore|open folder|list files?|show(?: me)?(?: the)? files?|ls|dir)(?:\s+.*)?$/i.test(s)) {
+      m = s.match(/^(?:browse|explore|open folder|list files?|show(?: me)?(?: the)? files?|ls|dir)(?:\s+(.+))?$/i);
+      let q = m ? m[1] || "" : "";
+      q = q.replace(/\s+(?:folder|directory|dir)$/i, "").trim();
+      return { type: "fs-list", query: cleanInstruction(q) };
+    }
+    m = s.match(/^(?:find|search(?: for)?|locate)\s+(?:a\s+)?files?\s+(?:named\s+|called\s+|matching\s+|for\s+)?(.+)$/i);
+    if (m) return { type: "fs-search", query: stripSearchTail(m[1]) };
+    m = s.match(/^(?:find|search(?: for)?|locate)\s+(?:named|called|matching)\s+(.+)$/i);
+    if (m) return { type: "fs-search", query: stripSearchTail(m[1]) };
+    m = s.match(/^(?:find|search(?: for)?|locate)\s+(.+?)\s+files?(?:\s+in\s+.*)?$/i);
+    if (m) return { type: "fs-search", query: stripSearchTail(m[1]) };
+    m = t.match(/^(?:attach|add|include|reference)\s+(?:file\s+|number\s+|#)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:from|of|in)\s+(?:that|the list))?$/);
+    if (m) return { type: "attach-pick", n: m[1] };
+    m = s.match(/^(?:attach|reference)\s+(?:the\s+)?(?:file\s+|folder\s+)?(.+?)(?:\s+(?:to|into|as)\s+(?:the\s+)?(?:prompt|context|chat|composer))?$/i);
+    if (m) return { type: "attach-file", query: cleanInstruction(m[1]) };
+    m = s.match(/^(?:include|add)\s+(?:the\s+)?(?:file|folder)\s+(.+?)(?:\s+(?:to|into|as)\s+(?:the\s+)?(?:prompt|context|chat|composer))?$/i);
+    if (m) return { type: "attach-file", query: cleanInstruction(m[1]) };
+    m = s.match(/^(?:include|add|attach)\s+(\S*[\\/]\S*|\S+\.\w{1,8})(?:\s+to\s+(?:the\s+)?(?:prompt|context|chat))?$/i);
+    if (m) return { type: "attach-file", query: cleanInstruction(m[1]) };
     if (/^(?:read (?:it|that|this|the (?:full |whole )?(?:reply|answer|response)|the last (?:reply|answer|response))|read (?:it|that) again|repeat (?:it|that|the (?:last )?(?:reply|answer))|tell me (?:the )?details|give me (?:the )?details|full reply|full details|more details|the whole (?:reply|answer)|what did (?:it|the agent) say)$/.test(t)) return { type: "details" };
-    let m = t.match(/^(?:what|tell me what) (?:did |does )?(?:the agent|it|the model|the assistant) (?:say|said) about (.+)$/);
+    m = t.match(/^(?:what|tell me what) (?:did |does )?(?:the agent|it|the model|the assistant) (?:say|said) about (.+)$/);
     if (m) return { type: "details", query: m[1] };
     if (/^(?:what is the agent doing|what's the agent doing|whats the agent doing|is the agent (?:done|finished|still working|busy)|is it (?:done|finished|still working)|what are you (?:working on|doing)|how's the agent doing)$/.test(t)) return { type: "session", query: "" };
     if (isSessionQuery(t)) return { type: "session", query: sessionQueryFrom(t) };
     if (/^(?:status|progress|update|summary|summarize|recap|what's going on|whats going on|what is going on|what's happening|whats happening|what happened|where are we|how's it going|how is it going|how much is (?:it |this |that )?(?:done|completed|complete)|how much (?:is )?(?:done|completed))$/.test(t)) return { type: "session", query: "" };
+    if (/^(?:set (?:a |the )?goal|new goal|goal|make a plan|new task|task|brief (?:the agent)?|give (?:the agent )?a task)$/.test(t)) return { type: "clarify-task", goal: /\bgoal\b/.test(t) };
     const tellRe = /^(?:tell|ask|have|make)\s+(?:the\s+)?(?:agent|opencode|open code)\s+(?:to\s+)?(.+)$/i;
     const goalRe = /^(?:please\s+)?(?:set\s+(?:a\s+|the\s+)?goal(?:\s+(?:to|for|of))?|make\s+it\s+(?:a\s+)?goal\s+to|goal\s*[:,]?|set\s+(?:a\s+)?target\s+to)\s+(.+)$/i;
-    const stripped = stripWake(original);
     m = t.match(tellRe);
     if (m) {
-      const mo = stripped.match(tellRe);
-      return { type: "agent", instruction: cleanInstruction(mo ? mo[1] : m[1]) || cleanInstruction(original), goal: false };
+      const mo = s.match(tellRe);
+      return { type: "agent", instruction: cleanInstruction(mo ? mo[1] : m[1]) || cleanInstruction(s), goal: false };
     }
     m = t.match(goalRe);
     if (m) {
-      const mo = stripped.match(goalRe);
+      const mo = s.match(goalRe);
       return { type: "agent", instruction: cleanInstruction(mo ? mo[1] : m[1]), goal: true };
     }
-    return { type: "agent", instruction: cleanInstruction(stripped) || original, goal: false };
+    return { type: "agent", instruction: cleanInstruction(s) || original, goal: false };
   }
+
   function helpText() {
-    return "I'm Lazy. Ask me things like: look into the AnyOS project and tell me how much is done; read the full reply; or give the agent an instruction such as add reconnect tests and run them. I write the prompt, queue it without interrupting the agent, and summarize when it's done. Say Lazy, stop to hang up.";
+    return "At your service. I'm Lazy. Ask about a session — for example, look into the AnyOS project and tell me what's going on — or tell me what the agent should do. I can switch models and agent modes, attach files, browse folders, find files, open, switch and create sessions or projects, list and manage the queue, and read a reply in full. I never interrupt the agent unless you confirm it first. In Lazy mode, say Lazy, stop to hang up.";
   }
 
   function composeAgentPrompt(instruction, opts) {
@@ -1219,30 +1947,182 @@ export default plugin.defineWindow((ctx) => {
     return { ok: false, error: lastErr };
   }
 
+  async function routeUtterance(raw, ctx0) {
+    const ctx = ctx0 || {};
+    const original = String(raw == null ? "" : raw).trim();
+    const t = normalizeUtterance(original);
+    const stripped = stripWake(original);
+    const pd = pendingDialogActive() ? state.pendingDialog : null;
+    if (pd) {
+      const confirmKind = pd.kind === "confirm-agent-stop" || pd.kind === "confirm-queue-remove";
+      const wholeNo = WHOLE_NO_RE.test(t);
+      const cancelNow = confirmKind ? confirmNo(t) || t === "" : wholeNo;
+      if (cancelNow) {
+        state.pendingDialog = null;
+        refresh();
+        return { speech: "Okay — I won't do that.", kind: "local" };
+      }
+      if (pd.kind === "confirm-agent-stop") {
+        if (confirmYes(t)) {
+          state.pendingDialog = null;
+          refresh();
+          return await doStopAgent(pd.sessionId, pd.title);
+        }
+        state.pendingDialog = null;
+        refresh();
+      } else if (pd.kind === "confirm-queue-remove") {
+        if (confirmYes(t)) {
+          state.pendingDialog = null;
+          refresh();
+          return await doRemoveQueuedItem(pd);
+        }
+        state.pendingDialog = null;
+        refresh();
+      } else if (pd.kind === "clarify-agent") {
+        state.pendingDialog = null;
+        refresh();
+        if (t.length >= 2) return await fulfillUtterance({ type: "agent", instruction: cleanInstruction(stripped), goal: !!pd.goal }, original, ctx);
+        return { speech: "Okay. What should the agent do?", kind: "local" };
+      } else if (pd.kind === "clarify-project") {
+        state.pendingDialog = null;
+        refresh();
+        return await fulfillUtterance({ type: "new-project", path: cleanInstruction(stripped), title: pd.title || "" }, original, ctx);
+      }
+    }
+    const cls = classifyUtterance(original);
+    return await fulfillUtterance(cls, original, ctx);
+  }
+
   async function fulfillUtterance(cls, rawText, ctx0) {
     const c = cls || { type: "agent", instruction: String(rawText || "") };
     const ctx = ctx0 || {};
     const sid = ctx.sessionId || routedSessionId();
-    if (c.type === "greet") return { speech: "Yes? I'm listening.", kind: "local" };
+    if (c.type === "greet") {
+      const lines = ["At your service.", "Yes? I'm listening.", "Lazy here — what do you need?"];
+      const line = lines[state.greetCount++ % lines.length];
+      return { speech: line, kind: "local" };
+    }
     if (c.type === "help") return { speech: helpText(), kind: "local" };
-    if (c.type === "no-cancel") return { speech: "I never interrupt or cancel the agent's work. You can ask me for status, queue another instruction, or say hang up.", kind: "local" };
+    if (c.type === "nothing-pending") return { speech: "There's nothing waiting for confirmation right now.", kind: "local" };
+    if (c.type === "help-cancel") return { speech: "Cancel what? Say 'cancel the agent' to interrupt the running task, or 'remove the last queued task' to drop one from the queue. I'll ask you to confirm first.", kind: "local" };
     if (c.type === "model") {
       const s = sessionById(sid);
-      let m = s && (s.modelId || s.model);
-      if (m && typeof m === "object") m = m.name || m.modelId || "";
-      if (!m) m = modelName();
+      let mm = s && (s.modelId || s.model);
+      if (mm && typeof mm === "object") mm = mm.name || mm.modelId || "";
+      const cur = currentModelInfo();
+      if (!mm && cur) mm = cur.name;
+      if (!mm) mm = modelName();
       const agent = s && s.agent ? " with the " + s.agent + " agent" : "";
-      return { speech: "This session is using " + (m || "the current model") + agent + ".", kind: "local" };
+      return { speech: "This session is using " + (mm || "the current model") + agent + ".", kind: "local" };
+    }
+    if (c.type === "list-models") {
+      const list = modelCatalog();
+      if (!list.length) return { speech: "I can't see the model catalog from here.", kind: "local" };
+      const seen = {};
+      const names = [];
+      for (const item of list) {
+        const n = modelLabelOf(item);
+        if (n && !seen[n]) {
+          seen[n] = 1;
+          names.push(n);
+        }
+      }
+      return { speech: "I can see " + list.length + " models, including " + joinNames(names.slice(0, 5)) + ". Say switch to model and the name to change.", kind: "local" };
+    }
+    if (c.type === "set-model") return await fulfillSetModel(c.query || "");
+    if (c.type === "agent-info") {
+      const a = currentAgent();
+      return { speech: a ? "You're in " + a.charAt(0).toUpperCase() + a.slice(1) + " mode." : "I can't tell which agent mode is active.", kind: "local" };
+    }
+    if (c.type === "set-agent") return await fulfillSetAgent(c.name || "");
+    if (c.type === "open-panel") {
+      try {
+        if (Layout && typeof Layout.OpenPanel === "function") Layout.OpenPanel("lazy");
+        else return { speech: "Panels aren't available in this window.", kind: "local" };
+      } catch (e) {}
+      return { speech: "Opening the Lazy panel.", kind: "local" };
+    }
+    if (c.type === "close-panel") {
+      try {
+        if (Layout && typeof Layout.ClosePanel === "function") Layout.ClosePanel("lazy");
+        else return { speech: "I can't close panels in this window.", kind: "local" };
+      } catch (e) {}
+      return { speech: "Closed the Lazy panel.", kind: "local" };
+    }
+    if (c.type === "memory-goals") {
+      const goals = state.memory.goals || [];
+      if (!goals.length) return { speech: "I haven't remembered any goals yet. Give me one and I'll queue it for the agent.", kind: "local" };
+      const labels = goals.slice(0, 3).map(function (g, i) {
+        return i + 1 + ", " + gTruncate(g.title || g.text, 90);
+      });
+      return { speech: "Recently you asked for: " + labels.join("; ") + ".", kind: "local" };
+    }
+    if (c.type === "memory-projects") {
+      const projects = state.memory.projects || [];
+      if (!projects.length) return { speech: "I haven't remembered any projects yet. Create one or switch sessions and I'll keep it.", kind: "local" };
+      const labels = projects.slice(0, 4).map(function (p, i) {
+        return i + 1 + ", " + (p.title || basenameOf(p.directory)) + " in " + p.directory;
+      });
+      return { speech: "Projects I remember: " + labels.join("; ") + ".", kind: "local" };
+    }
+    if (c.type === "memory-all") {
+      const bits = [];
+      if (state.memory.preferredVoice !== null && state.memory.preferredVoice !== undefined) bits.push("your preferred voice is " + voiceShort(state.memory.preferredVoice));
+      if ((state.memory.goals || []).length) bits.push((state.memory.goals || []).length + " remembered goal" + (state.memory.goals.length === 1 ? "" : "s"));
+      if ((state.memory.projects || []).length) bits.push((state.memory.projects || []).length + " remembered project" + (state.memory.projects.length === 1 ? "" : "s"));
+      return { speech: bits.length ? "I remember: " + joinNames(bits) + "." : "I haven't remembered anything yet.", kind: "local" };
     }
     if (c.type === "voice-next") {
       await cycleVoiceFor(sid);
-      return { speech: "Voice for this session is now " + voiceLabelFor(sid) + ".", kind: "local" };
+      return { speech: "Voice for this session is now " + voiceLabelFor(sid) + ". I'll remember that as your preferred voice.", kind: "local" };
     }
     if (c.type === "set-mode") {
       const r = await postConfig({ speakMode: c.mode === "manual" ? "manual" : "auto" });
       if (!r.ok) return { speech: "I couldn't change the reply mode: " + (r.error || "the daemon isn't reachable") + ".", kind: "local" };
       return { speech: c.mode === "manual" ? "Reply mode is manual. Finished replies get a Play button; calls still speak." : "Reply mode is automatic. Finished replies are summarized aloud.", kind: "local" };
     }
+    if (c.type === "queue-list") return await fulfillQueueList();
+    if (c.type === "queue-remove") return await fulfillQueueRemove();
+    if (c.type === "agent-stop") {
+      const s = sessionById(sid);
+      await setDialog({ kind: "confirm-agent-stop", at: now(), sessionId: sid, title: (s && s.title) || "" });
+      return { speech: "That will interrupt the agent's current run" + (s && s.title ? " in " + s.title : "") + ". Say \"confirm cancel\" to stop it, or \"no\" to leave it working.", kind: "confirm" };
+    }
+    if (c.type === "list-sessions") {
+      const all = listSessions().slice().sort(byUpdatedDesc).slice(0, 6);
+      if (!all.length) return { speech: "I don't see any sessions.", kind: "local" };
+      const labels = all.map(function (s, i) {
+        return i + 1 + ", " + (s.title || s.id);
+      });
+      return { speech: "Recent sessions: " + labels.join("; ") + ".", kind: "local" };
+    }
+    if (c.type === "switch-session") {
+      const q = c.query || "";
+      let match = findSessionForQuery(q);
+      if (q) {
+        const extra = await serverSessions();
+        if (extra.length) {
+          const merged = findSessionForQuery(q, extra);
+          if (merged.session && (!match.session || sessionScore(q, merged.session) > sessionScore(q, match.session))) match = merged;
+        }
+      }
+      if (!match.session) {
+        const names = (match.others || []).slice(0, 4).map(function (s) { return s.title || s.id; });
+        return { speech: "I couldn't find a session matching " + (q || "that") + "." + (names.length ? " Recent sessions are " + joinNames(names) + "." : ""), kind: "local" };
+      }
+      const target = match.session;
+      const res = await switchToSession(target, true);
+      if (!res.ok) return { speech: "I couldn't switch sessions: " + res.error, kind: "local" };
+      let speech = res.already ? "You're already in " + (target.title || target.id) + "." : "Switched to " + (target.title || target.id) + ".";
+      if (res.lazyRestarted) speech += " Lazy mode is listening there.";
+      return { speech: speech, kind: "switched", sessionId: String(target.id), lazyRestarted: !!res.lazyRestarted };
+    }
+    if (c.type === "new-session") return await fulfillNewSession(c.title || "");
+    if (c.type === "new-project") return await fulfillNewProject(c);
+    if (c.type === "fs-list") return await fulfillBrowse(c.query || "", ctx);
+    if (c.type === "fs-search") return await fulfillFindFiles(c.query || "", ctx);
+    if (c.type === "attach-file") return await fulfillAttachFile(c.query || "", ctx);
+    if (c.type === "attach-pick") return await fulfillAttachPick(c.n || "");
     if (c.type === "details") {
       const full = await latestAssistantText(sid);
       if (!full) return { speech: "I don't have a reply from the agent yet.", kind: "local" };
@@ -1261,7 +2141,6 @@ export default plugin.defineWindow((ctx) => {
     if (c.type === "session") {
       let match = findSessionForQuery(c.query || "");
       if (c.query) {
-        // App session lists can be paginated; check the server's full list too and keep the best match.
         const extra = await serverSessions();
         if (extra.length) {
           const merged = findSessionForQuery(c.query, extra);
@@ -1274,14 +2153,23 @@ export default plugin.defineWindow((ctx) => {
         return { speech: "I couldn't find a session matching " + (match.query || "that") + ", and no sessions are loaded here.", kind: "local" };
       }
       const desc = await describeSession(match.session);
-      return { speech: desc, kind: "local", sessionId: String(match.session.id) };
+      return { speech: desc, kind: "local" };
+    }
+    if (c.type === "clarify-task") {
+      await setDialog({ kind: "clarify-agent", at: now(), goal: !!c.goal });
+      return { speech: c.goal ? "What should the goal be?" : "What should the agent do? Give me a few words.", kind: "confirm" };
     }
     if (c.type === "end") return { speech: "Okay.", kind: "end" };
     // Default: write a proper prompt for the agent and queue it. Never steer or interrupt.
+    if (!c.goal && isVagueInstruction(normalizeUtterance(c.instruction || ""))) {
+      await setDialog({ kind: "clarify-agent", at: now(), goal: false });
+      return { speech: "I can help with that — what exactly should the agent do?", kind: "confirm" };
+    }
     const prompt = composeAgentPrompt(c.instruction, { goal: !!c.goal });
     const sent = await sendQueuedPrompt(sid, prompt.text);
     if (!sent.ok) return { speech: "I couldn't send that to the agent: " + sent.error, kind: "local", failed: true };
-    return { speech: (c.goal ? "Goal queued for the agent. " : "Queued for the agent. ") + "I'll summarize when it's done.", kind: "agent", title: prompt.title, promptText: prompt.text };
+    rememberGoal(prompt.text, prompt.title, sid);
+    return { speech: (c.goal ? "Goal queued for the agent. " : "Queued for the agent. ") + "I'll summarize when it's done.", kind: "agent", title: prompt.title, promptText: prompt.text, sessionId: sid };
   }
 
   // ---------- call state machine (Lazy mode: always listening, never interrupts the agent) ----------
@@ -1384,9 +2272,11 @@ export default plugin.defineWindow((ctx) => {
     state.call.agentBusy = sessionBusy(sessionId);
     armListening(state.call);
     await setCallState(sessionId, true);
+    await applyPreferredVoice(sessionId);
     await refreshHealth();
     refresh();
-    say("Lazy is listening", "Ask about a session or give the agent an instruction — it's queued, never interrupted. Say “Lazy, stop” to hang up.");
+    void chime("start");
+    say("Lazy is listening", "Ask about a session, switch models or modes, attach files, or give the agent an instruction. Say “Lazy, stop” to hang up.");
     announce("Lazy is listening.");
   }
 
@@ -1415,6 +2305,7 @@ export default plugin.defineWindow((ctx) => {
     }
     state.healthSig = "";
     await refreshHealth();
+    void chime("end");
     if (!quiet) {
       if (reason === "switched-session") say("Call ended", "You switched sessions, so Lazy hung up. The transcript stays in the first session and the agent keeps working.");
       else if (reason === "no-speech") say("Call ended", "Nothing was heard for a while, so Lazy hung up.");
@@ -1466,6 +2357,7 @@ export default plugin.defineWindow((ctx) => {
     call.speechAt = now();
     call.speechDoneAt = 0;
     setCallPhase(call, "speaking");
+    void chime("notify");
     return true;
   }
 
@@ -1525,19 +2417,33 @@ export default plugin.defineWindow((ctx) => {
     call.lastReply = "";
     call.lastQueued = "";
     refresh();
-    const cls = classifyUtterance(transcript);
-    if (cls.type === "end") {
+    const cls = pendingDialogActive() ? null : classifyUtterance(transcript);
+    if (cls && cls.type === "end") {
       await endCall("voice-stop");
       return;
     }
-    if (cls.type === "session" && cls.query) {
+    if (cls && cls.type === "session" && cls.query) {
       const match = findSessionForQuery(cls.query);
       if (match.session) call.lastSessionId = String(match.session.id);
     }
-    const res = await fulfillUtterance(cls, transcript, { sessionId: call.sessionId, source: "voice" });
+    const res = await routeUtterance(transcript, { sessionId: call.sessionId, source: "voice" });
+    if (state.call !== call) {
+      // The request switched session (or created one). Speak the response in the new Lazy mode.
+      pushLog("user", transcript);
+      pushLog("lazy", res.speech);
+      const nc = state.call;
+      if (nc && res.speech) {
+        pauseDictation(nc);
+        const spoke2 = await speakForCall(nc, res.speech, "lazy");
+        if (!spoke2) {
+          await task.wait(0.2);
+          if (state.call === nc && nc.phase === "speaking" && !nc.speechSeen) resumeListening(nc);
+        }
+      }
+      return;
+    }
     pushLog("user", transcript);
     pushLog("lazy", res.speech);
-    if (state.call !== call) return;
     call.lastReply = res.speech;
     if (res.kind === "agent") {
       call.lastQueued = res.title || "";
@@ -1711,9 +2617,15 @@ export default plugin.defineWindow((ctx) => {
       if (typeof App.Announce === "function") App.Announce(trimText(reply, 180), "polite");
     } catch (e) {}
     let spoke = false;
-    if (reply && (!opts || opts.speak !== false)) spoke = await speakResponseForCurrentContext(sessionId, reply);
+    const speakSid = opts && opts.speakSessionId !== undefined ? opts.speakSessionId : sessionId;
+    if (reply && (!opts || opts.speak !== false)) spoke = await speakResponseForCurrentContext(speakSid, reply);
     refresh();
     return { ok: true, reply: reply, spoke: spoke };
+  }
+
+  async function respondResult(sid, display, res) {
+    const r = res || {};
+    return await respondToUser(sid, display, r.speech || "", { speakSessionId: r.sessionId || sid });
   }
 
   async function buildStatusText(sessionId) {
@@ -1724,6 +2636,10 @@ export default plugin.defineWindow((ctx) => {
     else out += "The voice daemon is offline. ";
     if (s) out += (s.title || "This session") + " is " + sessionStatusWord(s) + ". ";
     else if (sessionId) out += "This session is " + (sessionBusy(sessionId) ? "still working" : "idle") + ". ";
+    const cur = currentModelInfo();
+    if (cur) out += "Model " + cur.name + ". ";
+    const ag = currentAgent();
+    if (ag) out += "Agent " + ag + ". ";
     if (h) out += "Session voice: " + voiceLabelFor(sessionId) + ".";
     return out.trim();
   }
@@ -1738,22 +2654,21 @@ export default plugin.defineWindow((ctx) => {
     const instruction = String(text || "").trim();
     if (!instruction) return await respondToUser(sid, displayText || "/brief", "Give me a goal or a task after /brief, for example: /brief set a goal to add reconnect tests and run the suite.");
     const res = await fulfillUtterance({ type: "agent", instruction: instruction, goal: !(opts && opts.goal === false) }, instruction, { sessionId: sid, source: "slash" });
-    return await respondToUser(sid, displayText || ("/brief " + instruction), res.speech);
+    return await respondResult(sid, displayText || ("/brief " + instruction), res);
   }
 
   async function runNaturalRequest(text, sid, displayText) {
     const clean = String(text || "").trim();
     if (!clean) return await respondToUser(sid, displayText || "", helpText(), { speak: false });
-    const cls = classifyUtterance(clean);
-    if (cls.type === "end") {
+    const res = await routeUtterance(clean, { sessionId: sid, source: "slash" });
+    if (res && res.kind === "end") {
       if (state.call) {
         await endCall("voice-stop");
         return await respondToUser(sid, displayText || clean, "Okay — hanging up.", { speak: false });
       }
       return await respondToUser(sid, displayText || clean, "Nothing to hang up. I'm here if you need me.", { speak: false });
     }
-    const res = await fulfillUtterance(cls, clean, { sessionId: sid, source: "slash" });
-    return await respondToUser(sid, displayText || clean, res.speech);
+    return await respondResult(sid, displayText || clean, res);
   }
 
   async function slashLazy(input, sid) {
@@ -1783,7 +2698,73 @@ export default plugin.defineWindow((ctx) => {
       return await respondToUser(sid, display, "Stopped speaking.", { speak: false });
     }
     if (cmd === "look") return await slashLook(rest, sid, display);
-    if (cmd === "goal" || cmd === "do" || cmd === "brief" || cmd === "task" || cmd === "queue") return await slashBrief(rest, sid, display, { goal: cmd === "goal" || /^goal\b/i.test(rest) });
+    if (cmd === "confirm" || cmd === "yes" || cmd === "no" || cmd === "nope") {
+      const res = await routeUtterance(cmd === "no" || cmd === "nope" ? "no" : "confirm", { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "cancel") {
+      const res = await routeUtterance(rest ? "cancel " + rest : "cancel", { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "queue") {
+      const isRemove = /^(?:remove|delete|cancel|clear|drop)\b/i.test(rest);
+      const res = await fulfillUtterance({ type: isRemove ? "queue-remove" : "queue-list" }, rest, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "models" || cmd === "model") {
+      const res = rest ? await fulfillUtterance({ type: "set-model", query: rest }, rest, { sessionId: sid, source: "slash" }) : await fulfillUtterance({ type: cmd === "models" ? "list-models" : "model" }, raw, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "agent") {
+      const res = rest ? await fulfillUtterance({ type: "set-agent", name: rest }, rest, { sessionId: sid, source: "slash" }) : await fulfillUtterance({ type: "agent-info" }, raw, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "plan" || cmd === "build" || cmd === "general" || cmd === "explore") {
+      const res = await fulfillUtterance({ type: "set-agent", name: cmd }, cmd, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "attach") {
+      const res = await fulfillUtterance({ type: "attach-file", query: rest }, rest, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "browse" || cmd === "ls") {
+      const res = await fulfillUtterance({ type: "fs-list", query: rest }, rest, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "find" || cmd === "search") {
+      const res = await fulfillUtterance({ type: "fs-search", query: rest }, rest, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "sessions") {
+      const res = await fulfillUtterance({ type: "list-sessions" }, raw, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "session") {
+      const res = await fulfillUtterance({ type: "switch-session", query: rest }, rest, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "new") {
+      if (/^project\b/i.test(rest)) {
+        const res = await routeUtterance("new " + rest, { sessionId: sid, source: "slash" });
+        return await respondResult(sid, display, res);
+      }
+      const title = rest.replace(/^(?:a\s+)?(?:new\s+)?(?:session|chat)\b/i, "").replace(/^(?:called|named|titled)\s+/i, "").trim();
+      const res = await fulfillUtterance({ type: "new-session", title: title }, rest, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "project") {
+      if (!rest) {
+        const res = await fulfillUtterance({ type: "new-project", path: "", title: "" }, raw, { sessionId: sid, source: "slash" });
+        return await respondResult(sid, display, res);
+      }
+      if (/^(?:called|named|titled|in|at)\b/i.test(rest) || /\s+(?:in|at)\s+/i.test(rest)) {
+        const res = await routeUtterance("new project " + rest, { sessionId: sid, source: "slash" });
+        return await respondResult(sid, display, res);
+      }
+      const res = await fulfillUtterance({ type: "new-project", path: rest, title: "" }, rest, { sessionId: sid, source: "slash" });
+      return await respondResult(sid, display, res);
+    }
+    if (cmd === "goal" || cmd === "do" || cmd === "brief" || cmd === "task") return await slashBrief(rest, sid, display, { goal: cmd === "goal" || /^goal\b/i.test(rest) });
     if (cmd === "voice") {
       if (!rest) return await respondToUser(sid, display, "Voice for this session is " + voiceLabelFor(sid) + ". Say switch voice, or type /lazy voice next.", { speak: false });
       if (/^(?:next|cycle)$/i.test(rest)) {
@@ -1791,6 +2772,7 @@ export default plugin.defineWindow((ctx) => {
         return await respondToUser(sid, display, "Voice for this session is now " + voiceLabelFor(sid) + ".");
       }
       const r = await postConfig({ sessionID: sid, voice: rest });
+      if (r.ok) setPreferredVoice(sessionVoiceValue(sid) || "");
       return await respondToUser(sid, display, r.ok ? "Voice for this session is now " + voiceLabelFor(sid) + "." : "I couldn't set that voice: " + (r.error || "unknown voice") + ".");
     }
     if (cmd === "ask") return await runNaturalRequest(rest || raw, sid, display);
@@ -2051,12 +3033,17 @@ export default plugin.defineWindow((ctx) => {
     if (call.phase === "listening") {
       if (call.heard && call.draftText.trim() && !reducedMotion()) {
         const remain = Math.max(1, Math.ceil((SILENCE_MS - (now() - call.lastTextAt)) / 1000));
-        return { title: "Listening…", sub: "Got it — pause and I'll handle it, or click Send now.", hint: "Auto-send in " + remain + "s", color: RAW.amber };
+        return { title: "Listening to you…", sub: "Got it — pause and I'll handle it, or click Send now.", hint: "Auto-send in " + remain + "s", color: RAW.amber };
       }
+      const waiting = state.pendingDialog
+        ? state.pendingDialog.kind === "clarify-agent" || state.pendingDialog.kind === "clarify-project"
+          ? "Waiting for your answer"
+          : "Say confirm or no"
+        : "";
       return {
-        title: "Listening…",
-        sub: call.agentBusy ? "The agent is working — ask me anything or queue another instruction." : "Ask about a session, or tell me what the agent should do.",
-        hint: call.agentBusy ? "Agent working" : offline ? "Daemon offline" : "Lazy mode · Hex dictation",
+        title: "Listening to you…",
+        sub: call.agentBusy ? "The agent is working — ask me anything or queue another instruction." : "Ask about a session, or ask me to switch models, modes, files or sessions.",
+        hint: waiting || (call.agentBusy ? "Agent working" : "Listening to you"),
         color: RAW.amber,
       };
     }
@@ -2406,7 +3393,7 @@ export default plugin.defineWindow((ctx) => {
 
   function panelStatus(call, offline, sid) {
     if (call) {
-      if (call.phase === "listening") return { title: "Listening…", sub: call.heard && call.draftText.trim() ? "Pause to send, or click Send now." : call.agentBusy ? "Agent working — ask Lazy or queue another instruction." : "Ask about a session or give the agent an instruction.", raw: RAW.amber };
+      if (call.phase === "listening") return { title: "Listening to you…", sub: call.heard && call.draftText.trim() ? "Pause to send, or click Send now." : call.agentBusy ? "Agent working — ask Lazy or queue another instruction." : "Ask about a session, or ask Lazy to switch models, modes, files or sessions.", raw: RAW.amber };
       if (call.phase === "handling") return { title: "Working on it…", sub: "Lazy is answering or queuing your request.", raw: RAW.amber2 };
       return { title: offline ? "Replying…" : call.speechKind === "summary" ? "Agent update…" : "Lazy speaking…", sub: "Interrupt cuts in — the agent keeps working.", raw: RAW.green };
     }
@@ -3074,9 +4061,10 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddCommand({
     id: "call",
     title: "Lazy: Voice call — Lazy mode (start / send now / interrupt)",
-    description: "One click enters Lazy mode: built-in Hex dictation listens, Lazy answers questions or queues prompts for the agent, summarizes replies, and listens again. The agent is never interrupted.",
+    description: "One click or the hotkey enters Lazy mode: built-in Hex dictation listens; Lazy answers questions, switches models/modes/files/sessions, queues prompts for the agent, and speaks only summaries. The agent is never interrupted on its own.",
     keywords: "lazy voice call talk hands-free hex dictate microphone conversation jarvis",
     group: "Lazy",
+    bind: "mod+alt+l",
     run: function () {
       task.spawn(function () {
         return onCallPill(null);

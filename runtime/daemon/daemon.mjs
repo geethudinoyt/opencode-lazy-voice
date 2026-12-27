@@ -9,7 +9,9 @@
 // No dependencies, no API keys, no cloud.
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   APP,
@@ -185,6 +187,7 @@ function publicStatus() {
     announceCode: cfg.announceCode,
     maxChars: cfg.maxChars,
     idleExitMinutes: cfg.idleExitMinutes,
+    chimes: cfg.chimes !== false,
     stt: { engine: "hex", available: sttInfo.available, version: sttInfo.version, error: sttInfo.error },
     opencode: { connected: bridge.connected, version: bridge.service()?.version ?? null, directory: ROOT },
     stats: state.stats,
@@ -567,6 +570,7 @@ async function updateConfig(patch) {
   if ("announceCode" in patch) next.announceCode = patch.announceCode === true;
   if ("maxChars" in patch) next.maxChars = clampInt(patch.maxChars, 200, 100000, next.maxChars);
   if ("idleExitMinutes" in patch) next.idleExitMinutes = clampInt(patch.idleExitMinutes, 0, 1440, next.idleExitMinutes);
+  if ("chimes" in patch) next.chimes = patch.chimes !== false;
 
   const wasEnabled = cfg.enabled;
   cfg = saveConfig(next);
@@ -658,6 +662,166 @@ async function handleBridge(res, method, pathname, body) {
     sendJson(res, status, { ok: false, error: message });
     return true;
   }
+}
+
+// ---------- presence chimes (subtle, synthesized locally, never cloud) ----------
+const chimeCache = new Map();
+const CHIME_NOTES = {
+  start: [[783.99, 0.085], [1174.66, 0.14]],
+  end: [[1174.66, 0.085], [659.25, 0.16]],
+  notify: [[1046.5, 0.12]],
+  confirm: [[698.46, 0.07], [698.46, 0.07]],
+};
+function chimeBuffer(kind) {
+  if (chimeCache.has(kind)) return chimeCache.get(kind);
+  const notes = CHIME_NOTES[kind] || CHIME_NOTES.notify;
+  const rate = 22050;
+  const gap = Math.round(0.028 * rate);
+  const chunks = [];
+  let total = 0;
+  for (const pair of notes) {
+    const freq = pair[0], dur = pair[1];
+    const n = Math.max(1, Math.round(dur * rate));
+    const arr = new Int16Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / rate;
+      const env = Math.min(1, t / 0.006) * Math.exp(-t * 5.2);
+      const wave = Math.sin(2 * Math.PI * freq * t) + 0.22 * Math.sin(2 * Math.PI * freq * 2 * t);
+      arr[i] = Math.round(Math.max(-1, Math.min(1, wave * env * 0.15)) * 32767);
+    }
+    chunks.push(arr);
+    total += n;
+    if (gap) {
+      chunks.push(new Int16Array(gap));
+      total += gap;
+    }
+  }
+  const buf = Buffer.alloc(44 + total * 2);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + total * 2, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(total * 2, 40);
+  let off = 44;
+  for (const c of chunks) {
+    Buffer.from(c.buffer, c.byteOffset, c.byteLength).copy(buf, off);
+    off += c.byteLength;
+  }
+  chimeCache.set(kind, buf);
+  return buf;
+}
+function playChime(kind) {
+  if (cfg.chimes === false) return false;
+  let file;
+  try {
+    const dir = path.join(dataDir(), "tmp");
+    fs.mkdirSync(dir, { recursive: true });
+    file = path.join(dir, `chime-${kind}.wav`);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, chimeBuffer(kind));
+  } catch {
+    return false;
+  }
+  const fallback = () => {
+    try {
+      if (process.platform === "win32") {
+        const safe = file.replace(/'/g, "''");
+        const c = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", `(New-Object Media.SoundPlayer '${safe}').PlaySync()`], { detached: true, stdio: "ignore", windowsHide: true });
+        c.on("error", () => {});
+        c.unref();
+      } else if (process.platform === "darwin") {
+        const c = spawn("afplay", [file], { detached: true, stdio: "ignore" });
+        c.on("error", () => {});
+        c.unref();
+      } else {
+        const c = spawn("paplay", [file], { detached: true, stdio: "ignore" });
+        c.on("error", () => {});
+        c.unref();
+      }
+    } catch {}
+  };
+  try {
+    const ff = spawn("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", "-i", file], { detached: true, stdio: "ignore", windowsHide: true });
+    ff.on("error", fallback);
+    ff.unref();
+  } catch {
+    fallback();
+  }
+  return true;
+}
+
+// ---------- local file explorer helpers (loopback only) ----------
+const FS_SKIP = new Set(["node_modules", ".git", ".venv", "venv", "dist", "build", "__pycache__", ".understands", "tts", ".next", ".nuxt", "target"]);
+function fsResolve(input, base) {
+  let p = String(input == null ? "" : input).trim();
+  if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) p = p.slice(1, -1).trim();
+  if (!p || p === "~") p = os.homedir();
+  else if (p.startsWith("~/") || p.startsWith("~\\")) p = path.join(os.homedir(), p.slice(2));
+  return path.normalize(path.isAbsolute(p) ? p : path.resolve(base || os.homedir(), p));
+}
+function fsListDir(target, limit = 250) {
+  const st = fs.statSync(target);
+  if (!st.isDirectory()) throw new Error("not a folder");
+  const entries = [];
+  for (const ent of fs.readdirSync(target, { withFileTypes: true })) {
+    if (ent.name.startsWith(".")) continue;
+    let isDir = ent.isDirectory();
+    if (!isDir && ent.isSymbolicLink()) {
+      try {
+        isDir = fs.statSync(path.join(target, ent.name)).isDirectory();
+      } catch {}
+    }
+    let size = null;
+    if (!isDir) {
+      try {
+        size = fs.statSync(path.join(target, ent.name)).size;
+      } catch {}
+    }
+    entries.push({ name: ent.name, path: path.join(target, ent.name), isDir, size });
+    if (entries.length >= limit) break;
+  }
+  entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return entries;
+}
+function fsSearchTree(root, query, limit = 20) {
+  const needle = String(query == null ? "" : query).trim().toLowerCase();
+  if (!needle) throw new Error("query is required");
+  const st = fs.statSync(root);
+  if (!st.isDirectory()) throw new Error("not a folder");
+  const results = [];
+  const stack = [{ dir: root, depth: 0 }];
+  let visited = 0;
+  while (stack.length && results.length < limit && visited < 5000) {
+    const cur = stack.pop();
+    let ents;
+    try {
+      ents = fs.readdirSync(cur.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of ents) {
+      if (results.length >= limit) break;
+      if (ent.name.startsWith(".")) continue;
+      const full = path.join(cur.dir, ent.name);
+      let isDir = ent.isDirectory();
+      if (isDir) {
+        if (cur.depth < 6 && !FS_SKIP.has(ent.name)) stack.push({ dir: full, depth: cur.depth + 1 });
+        if (ent.name.toLowerCase().includes(needle)) results.push({ name: ent.name, path: full, isDir: true, rel: path.relative(root, full) });
+      } else {
+        visited++;
+        if (ent.name.toLowerCase().includes(needle)) results.push({ name: ent.name, path: full, isDir: false, rel: path.relative(root, full) });
+      }
+    }
+  }
+  results.sort((a, b) => Number(a.isDir) - Number(b.isDir) || a.rel.length - b.rel.length || a.rel.localeCompare(b.rel));
+  return results;
 }
 
 // ---------- HTTP helpers ----------
@@ -763,6 +927,27 @@ const server = http.createServer(async (req, res) => {
         engines: publicStatus().engines,
       });
     }
+    if (method === "GET" && pathname === "/fs/list") {
+      try {
+        const target = fsResolve(url.searchParams.get("path") || "", os.homedir());
+        const entries = fsListDir(target);
+        const parent = path.dirname(target);
+        return sendJson(res, 200, { ok: true, path: target, parent: parent === target ? null : parent, entries });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: String(err?.message || err) });
+      }
+    }
+    if (method === "GET" && pathname === "/fs/search") {
+      try {
+        const target = fsResolve(url.searchParams.get("dir") || "", os.homedir());
+        const q = String(url.searchParams.get("q") || "").trim();
+        const lim = Math.max(1, Math.min(50, Number(url.searchParams.get("limit")) || 20));
+        const matches = fsSearchTree(target, q, lim);
+        return sendJson(res, 200, { ok: true, dir: target, query: q, matches });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: String(err?.message || err) });
+      }
+    }
     if (method === "GET" && pathname.startsWith("/api/opencode")) {
       return (await handleBridge(res, method, pathname, {})) ? undefined : sendJson(res, 404, { ok: false, error: "not found" });
     }
@@ -793,6 +978,24 @@ const server = http.createServer(async (req, res) => {
           reason: typeof body.reason === "string" ? body.reason : "api",
         });
         return sendJson(res, 200, { ok: true, ...result });
+      }
+      if (pathname === "/chime") {
+        const kind = ["start", "end", "notify", "confirm"].includes(body.kind) ? body.kind : "notify";
+        const played = playChime(kind);
+        return sendJson(res, 200, { ok: true, kind, played });
+      }
+      if (pathname === "/fs/mkdir") {
+        try {
+          if (!body.path || typeof body.path !== "string") return sendJson(res, 400, { ok: false, error: "path is required" });
+          const target = fsResolve(body.path, os.homedir());
+          const existed = fs.existsSync(target);
+          if (existed && !fs.statSync(target).isDirectory()) return sendJson(res, 400, { ok: false, error: "a file already exists at that path" });
+          fs.mkdirSync(target, { recursive: true });
+          log(`fs mkdir ${target}${existed ? " (existing)" : ""}`);
+          return sendJson(res, 200, { ok: true, path: target, existed });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: String(err?.message || err) });
+        }
       }
       if (pathname === "/call") {
         // Marks which session is in an active voice call. While a call is active only that
