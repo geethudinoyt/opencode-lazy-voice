@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.1.0 — Lazy mode: Jarvis conversations that never interrupt the agent
+
+### New
+- **Lazy mode rework.** One click on **Call** enters a continuous listening loop. Lazy captures each utterance (stopping Hex cleanly, restoring the user's own composer draft), routes it, answers or acknowledges in one short line, then listens again. Lazy never calls `prompt.submit` or `prompt.stop` any more.
+- **Local router for questions.** "Look at the AnyOS project session and tell me how much is completed", "what's going on in this session", "what is the agent doing" are answered locally from `Sessions`, the timeline and session messages (falling back to `GET /api/session?limit=100` for sessions not in the app list). Answers cover status (idle / working / waiting / error), a summary of the last update, checklist or percentage progress when present, and request/reply counts. No agent call, no interruption.
+- **Lazy writes and queues prompts.** Instructions and goal phrases ("set a goal to …", "tell the agent to …", anything task-like) become a structured prompt (`Lazy voice goal/request — title`, `Goal:`/`Request:`, autonomous-work instructions, `Summary for Lazy: …` requirement) posted to `POST /api/session/{id}/prompt` with `delivery: "queue"` — it waits for the current turn instead of steering or stopping it. Queue failures are reported honestly; there is no fallback that interrupts the agent.
+- **Answers while the agent works.** Lazy keeps listening while the agent is busy (HUD shows "Agent working"); you can ask status questions and queue further instructions. When the agent finishes, listening pauses just for the spoken summary and restarts.
+- **Summary-only speech.** Server plugin collects a turn's `session.text.ended` parts and speaks one gist on `session.execution.succeeded`: prefers the agent's `Summary for Lazy:` / `Summary:` line, otherwise first meaningful sentence(s) with code/table/markdown stripped; max ~260 chars. Optional `stream: true` restores per-part speech. "Read the full reply" / "what did it say about X" reads details explicitly; the Play button still reads the full reply.
+- **Slash commands** (Desktop plugin, always answered with a toast + Lazy panel log entry + speech when voice is on): `/lazy <anything>` (router + `help`, `status`, `on`, `off`, `auto`, `manual`, `mode`, `look`, `goal`, `brief`, `voice`, `stop`, `ask`), `/look <session>`, `/brief <goal or task>`. Server/TUI control command renamed `/lazyctl`.
+- **Lazy panel conversation log** (`LAZY CONVERSATION`) above `THIS SESSION`, with voice/slash exchanges, per-reply Play buttons, busy-agent status and a "Talk to Lazy" call button while the agent works.
+- **Voice extras:** "help", "what model", "switch voice", "manual mode"/"auto mode", "read the full reply", "what did it say about …", "cancel" (explained, not executed), "Lazy, stop"/"hang up"/"end call". Interrupt and Stop voice stop only Lazy's speech and resume listening immediately.
+- **Shared summariser** `lib/summarize.mjs` (packaged at `lib/` for the server plugin and `runtime/lib/` for the CLI) with `summarizeForSpeech`, `extractSummaryMarker`, `progressFromText`, `titleFromInstruction`; 8 new tests.
+
+### Changed
+- HUD steps are now **Listen / Route / Speak**; copy covers agent-working, Lazy speaking, Agent update and local routing.
+- Version 4.1.0 across plugin, GUI manifest, CLI and package.
+- Verified the live OpenCode prompt API accepts `delivery: "queue"` (scratch session created, prompted and deleted). The Desktop plugin's actual click-through/queue path is still validated against the contract + mocked host.
+
 ## 4.0.0 — Lazy: Jarvis-style voice copilot inside OpenCode Desktop
 
 Renamed everywhere from ROH to **Lazy**: plugin ids (`lazy`), package (`opencode-lazy-voice`), repo, website, CLI (`lazy`), slash command (`/lazy`), data folder (`%LOCALAPPDATA%\lazy`), env vars (`LAZY_*`), icons (`lazy-*`) and site. Old settings and Piper voices migrate automatically on first run.

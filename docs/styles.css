@@ -434,7 +434,7 @@ p { margin: 0; }
 /* ---------- v4 Lazy additions ---------- */
 .demo-window { min-height: 668px; }
 .demo-body { min-height: 0; }
-.demo-chat { display: flex; flex-direction: column; gap: 7px; max-height: 224px; overflow: hidden; flex: none; }
+.demo-chat { display: flex; flex-direction: column; gap: 7px; max-height: 248px; overflow: hidden; flex: none; }
 .demo-msg { flex: none; }
 .demo-msg[data-demo-msg] { padding-bottom: 7px; }
 .msg-text { display: block; }

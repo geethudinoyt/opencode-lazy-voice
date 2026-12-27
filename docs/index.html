@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Lazy — Jarvis-style voice copilot for OpenCode Desktop</title>
-  <meta name="description" content="Lazy adds one Call button to OpenCode Desktop: built-in Hex dictation listens, the model you already use answers, and local voices talk back. Auto mode reads replies aloud; Manual mode gives every reply a Play button.">
+  <meta name="description" content="Lazy turns OpenCode Desktop into a Jarvis-style voice copilot: one Call button enters Lazy mode, built-in Hex dictation listens, Lazy answers session questions locally, writes and queues prompts without ever interrupting the agent, and speaks only a short summary. Slash commands /lazy, /look and /brief included.">
   <meta property="og:title" content="Lazy — Jarvis-style voice copilot for OpenCode Desktop">
-  <meta property="og:description" content="One Call button, an animated voice orb, Auto and Manual replies with Play buttons, a ChatGPT-style Lazy panel and per-session local voices. No API keys, no cloud.">
+  <meta property="og:description" content="One Call button for Lazy mode: local session answers, prompts written and queued with delivery:queue, summary-only speech, Auto/Manual Play buttons, /lazy /look /brief, per-session local voices. No API keys, no cloud.">
   <meta property="og:type" content="website">
   <meta name="theme-color" content="#070a0f">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=10">
+  <link rel="stylesheet" href="styles.css?v=12">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -50,10 +50,10 @@
         <div class="hero-copy">
           <p class="eyebrow"><span class="dot"></span>OpenCode Desktop plugin · local-first · MIT</p>
           <h1>Talk to your coding agent like <em>Jarvis.</em></h1>
-          <p class="lead">Lazy puts one <strong>Call</strong> button above the prompt. OpenCode's built-in <strong>Hex dictation</strong> listens, the model you are already using answers, and Lazy talks back with local voices. Prefer quiet? Switch to <strong>Manual</strong> and every finished reply gets a <strong>Play</strong> button.</p>
+          <p class="lead">Lazy puts one <strong>Call</strong> button above the prompt and turns it into <strong>Lazy mode</strong>. OpenCode's built-in <strong>Hex dictation</strong> listens, Lazy answers questions about your sessions itself, writes proper prompts for the agent when you give it a task, and <strong>queues them without ever interrupting the agent</strong>. When the agent finishes, Lazy reads back only a <strong>short summary</strong> — switch to <strong>Manual</strong> if you would rather press <strong>Play</strong> yourself.</p>
           <div class="cta-row">
             <a class="primary-btn" href="#install">Install the plugin</a>
-            <a class="secondary-btn" href="#how">See the call loop</a>
+            <a class="secondary-btn" href="#how">See Lazy mode</a>
           </div>
           <div class="cmd-card">
             <span class="cmd-prompt" aria-hidden="true">$</span>
@@ -65,10 +65,10 @@
           </div>
           <ul class="trust-row">
             <li>Built-in Hex dictation</li>
-            <li>Auto + Manual replies</li>
-            <li>Per-session voices</li>
-            <li>No API keys</li>
-            <li>No cloud</li>
+            <li>Never interrupts the agent</li>
+            <li>Summary-only speech</li>
+            <li><code>/lazy</code> · <code>/look</code> · <code>/brief</code></li>
+            <li>No API keys · no cloud</li>
           </ul>
         </div>
 
@@ -76,15 +76,15 @@
           <div class="demo-window">
             <div class="demo-titlebar">
               <span class="tl-dot"></span><span class="tl-dot"></span><span class="tl-dot"></span>
-              <span class="tl-title">OpenCode — fix the daemon test</span>
+              <span class="tl-title">OpenCode — AnyOS installer</span>
               <span class="tl-live" data-demo-live>○ idle</span>
             </div>
             <div class="demo-body">
               <div class="demo-chat" data-demo-chat>
-                <div class="demo-msg bot">I'll check why the daemon test is failing.</div>
-                <div class="demo-msg tool">✓ shell · node --test test/daemon.test.mjs · 14 passed</div>
+                <div class="demo-msg bot">I'll check why the AnyOS installer was failing.</div>
+                <div class="demo-msg tool">✓ shell · node --test test/installer.test.mjs · 14 passed</div>
                 <div class="demo-msg bot" data-demo-msg="m1">
-                  <span class="msg-text">Fixed. All 14 tests pass now — the queue test just needed a longer timeout.</span>
+                  <span class="msg-text">The installer boots from USB and networking is verified. The installer UI is next.</span>
                   <div class="msg-actions">
                     <button class="play-btn" type="button" data-play="m1" aria-label="Replay this reply aloud">
                       <svg class="play-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.5 5.2a1 1 0 0 1 1.52-.85l10.2 6.8a1 1 0 0 1 0 1.7l-10.2 6.8a1 1 0 0 1-1.52-.85V5.2Z"/></svg>
@@ -104,13 +104,13 @@
                   <span class="hud-titles">
                     <small class="hud-eyebrow">LAZY · DEEPSEEK V4.1 FLASH</small>
                     <span class="hud-title"><i class="live-dot" aria-hidden="true"></i><b data-demo-title>Listening…</b></span>
-                    <span class="hud-sub" data-demo-sub>Speak naturally — Hex is writing your words.</span>
+                    <span class="hud-sub" data-demo-sub>Ask about a session, or tell the agent what to do.</span>
                   </span>
                   <span class="hud-clock"><b data-demo-timer>00:00</b><span>IN CALL</span></span>
                 </div>
                 <div class="hud-steps" data-demo-steps aria-hidden="true">
                   <span class="hud-step on"><i></i><span>Listen</span></span>
-                  <span class="hud-step"><i></i><span>Think</span></span>
+                  <span class="hud-step"><i></i><span>Route</span></span>
                   <span class="hud-step"><i></i><span>Speak</span></span>
                 </div>
                 <div class="hud-bottom">
@@ -123,7 +123,7 @@
                     <button class="hud-chip" type="button" data-demo-voicechip title="Click to cycle this session's voice">Voice: Piper Amy</button>
                     <button class="hud-chip" type="button" data-demo-modechip title="Toggle Auto / Manual replies">Mode: Auto</button>
                   </span>
-                  <span class="hud-hint" data-demo-hint>Built-in Hex dictation</span>
+                  <span class="hud-hint" data-demo-hint>Lazy mode · Hex dictation</span>
                 </div>
               </div>
 
@@ -137,7 +137,7 @@
               </div>
             </div>
           </div>
-          <p class="demo-caption">Simulation only. Click <b>Call</b> for the loop, switch <b>Auto / Manual</b>, or press <b>Play</b> under a reply. <button class="link-btn" type="button" data-demo-restart>Replay</button></p>
+          <p class="demo-caption">Simulation only. Click <b>Call</b> to run Lazy mode — it answers a session question, queues a goal, then speaks. Switch <b>Auto / Manual</b> or press <b>Play</b>. <button class="link-btn" type="button" data-demo-restart>Replay</button></p>
         </div>
       </div>
     </section>
@@ -146,40 +146,41 @@
     <section class="section" id="how">
       <div class="wrap">
         <div class="sec-head reveal">
-          <h2>One button. A whole conversation.</h2>
-          <p class="sec-lead">No separate voice app and no second dictation stack. Lazy drives the Hex dictation already built into OpenCode Desktop, then adds the voice orb, the reply mode and the local voice around it.</p>
+          <h2>One button. Your lab, hands-free.</h2>
+          <p class="sec-lead">No separate voice app and no second dictation stack. Lazy drives the Hex dictation already built into OpenCode Desktop, routes what you say like a lab assistant, and only speaks the short version back.</p>
         </div>
         <ol class="steps reveal">
           <li class="step-card">
             <span class="step-num">01</span>
-            <h3>Click <b>Call</b></h3>
-            <p>The corner HUD animates in with a pulsing orb and live waveform, and built-in Hex dictation starts writing your words into the prompt. No microphone permission is requested by Lazy.</p>
+            <h3>Click <b>Call</b> — Lazy mode</h3>
+            <p>The corner HUD animates in with a pulsing orb, chat bubbles and a live waveform. Built-in Hex dictation starts listening; your own composer draft is kept aside and restored after every utterance. No microphone permission is requested by Lazy itself.</p>
           </li>
           <li class="step-card">
             <span class="step-num">02</span>
-            <h3>Pause — it sends</h3>
-            <p>After a short pause (with a visible countdown) or a click on <b>Send now</b>, Lazy submits the transcript. OpenCode answers with the model already selected in that session — tools and context included.</p>
+            <h3>Ask — Lazy answers</h3>
+            <p>“Look at the AnyOS project session and tell me how much is completed.” Lazy stops dictation, clears the voice words and answers locally from your sessions: status, last update, checklists or percentages, request and reply counts. The agent is not even pinged.</p>
           </li>
           <li class="step-card">
             <span class="step-num">03</span>
-            <h3>Hear the reply</h3>
-            <p>The server half hands finished assistant text to the local Lazy daemon, which speaks with this session's voice — Piper neural or Windows SAPI — strictly one reply after another.</p>
+            <h3>Give an instruction — it queues</h3>
+            <p>“Set a goal to add reconnect tests and fix the flaky test.” Lazy writes a structured prompt with a <code>Goal:</code> and a <code>Summary for Lazy:</code> line, then sends it with <code>delivery: "queue"</code>. If the agent is busy the prompt waits — it is never steered, stopped or interrupted.</p>
           </li>
           <li class="step-card">
             <span class="step-num">04</span>
-            <h3>It listens again</h3>
-            <p>When this session's speech queue is empty and the run has finished, dictation restarts by itself. <b>Interrupt</b> cuts in; <b>End</b>, switching sessions, or saying “Lazy, stop” hangs up.</p>
+            <h3>Hear only the summary</h3>
+            <p>When the run succeeds the server half speaks one gist: the agent's <code>Summary for Lazy:</code> line or the first meaningful sentences, never code or logs. <b>Read the full reply</b> gives detail on request. <b>Interrupt</b> only stops Lazy talking; the agent keeps working.</p>
           </li>
         </ol>
         <div class="diagram-card reveal">
-          <div class="state-flow" aria-label="Call state flow">
+          <div class="state-flow" aria-label="Lazy mode state flow">
             <span class="state amber">Listening…</span><span class="arrow">→</span>
-            <span class="state amber">Sending…</span><span class="arrow">→</span>
-            <span class="state blue">Thinking…</span><span class="arrow">→</span>
-            <span class="state green">Speaking…</span><span class="arrow loop" title="loops back">↺</span>
+            <span class="state amber">Working on it…</span><span class="arrow">→</span>
+            <span class="state green">Lazy speaking…</span><span class="arrow loop" title="loops back">↺</span>
             <span class="state amber">Listening…</span>
+            <span class="arrow">·</span>
+            <span class="state blue">Agent working… (never interrupted)</span>
           </div>
-          <p class="diagram-note">A call always speaks its own session's replies. Other sessions stay silent during a call and get Play buttons instead of interrupting you.</p>
+          <p class="diagram-note">While the agent works Lazy keeps listening and answering. When the agent finishes, Lazy pauses listening just for the one-line summary, then resumes. Slash commands <code>/lazy</code>, <code>/look</code> and <code>/brief</code> use the same router and always answer.</p>
         </div>
       </div>
     </section>
@@ -189,48 +190,48 @@
       <div class="wrap">
         <div class="sec-head reveal">
           <h2>Quiet when you want, Jarvis when you need.</h2>
-          <p class="sec-lead">Two reply modes, one chat-style side panel, and strict session isolation — so Lazy fits around your work instead of interrupting it.</p>
+          <p class="sec-lead">Lazy answers questions about your sessions locally, turns instructions into queued prompts without ever interrupting the agent, and only reads back the gist. Two reply modes and strict session isolation fit around your work instead of interrupting it.</p>
         </div>
         <div class="feature-grid">
           <article class="feature-card reveal">
             <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="5.5" r="1.2" fill="currentColor"/></svg></div>
-            <h3>Jarvis-style orb + call HUD</h3>
-            <p>A pulsing orb with orbiting dots, ripple rings and a 28-bar waveform sits above the composer, showing Listen / Think / Speak, the current model, your live words and the reply as chat bubbles. Under reduced motion everything is calm and static.</p>
-          </article>
-          <article class="feature-card reveal">
-            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.4 15.2 12 10 15.6V8.4Z" fill="currentColor" stroke="none"/></svg></div>
-            <h3>Auto and Manual reply modes</h3>
-            <p><b>Auto</b> reads every finished reply aloud. <b>Manual</b> keeps the room quiet and puts a <b>Play reply</b> button under each finished assistant reply — press it and Lazy speaks just that message. In Auto the same button becomes <b>Replay</b>. Switch from the pill, the panel, the palette or <code>/lazy auto|manual</code>.</p>
+            <h3>One click → Lazy mode</h3>
+            <p>The corner HUD animates in with a pulsing orb, orbiting dots, chat bubbles, Listen / Route / Speak steps and a 28-bar waveform. Lazy keeps listening while the agent works; your own composer draft is preserved and restored after every utterance.</p>
           </article>
           <article class="feature-card reveal">
             <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v11H9l-4 3v-3H4v-11Z"/><path d="M8 9.5h8M8 12.5h5"/></svg></div>
-            <h3>Lazy panel: ChatGPT-style chat</h3>
-            <p>Open the <b>Lazy</b> side panel for a clean chat feed of the current session: your messages, Lazy's replies, the active model badge, the call orb, Auto/Manual control, voice switching and a Play button under every reply. Click any message to jump to it in the timeline.</p>
+            <h3>“Look into the AnyOS project and tell me how much is completed”</h3>
+            <p>Lazy answers locally — no agent call. It matches sessions by title or folder across the app list and the server list, then reports status (idle, working, waiting, error), a summary of the last update, checklists or percentages found in the reply, and request/reply counts.</p>
           </article>
           <article class="feature-card reveal">
-            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21M8.5 21h7"/></svg></div>
-            <h3>Built-in Hex dictation, not a second STT</h3>
-            <p>Lazy never records the microphone itself. It starts and stops OpenCode's own Hex dictation (<code>prompt.dictate</code>) and submits through the dictation-aware prompt path, so there is one transcript, one microphone owner and zero extra speech models.</p>
+            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h14v15H5z"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4"/></svg></div>
+            <h3>Lazy writes the prompt — and queues it</h3>
+            <p>“Set a goal to add reconnect tests and fix the flaky test.” Lazy composes a structured prompt with a title, <code>Goal:</code> or <code>Request:</code>, autonomy instructions and a <code>Summary for Lazy:</code> line, then sends it with <code>delivery: "queue"</code>. If the agent is busy it waits its turn. Lazy never calls <code>prompt.stop</code>, never steers, never cancels.</p>
           </article>
           <article class="feature-card reveal">
             <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a7.8 7.8 0 0 1 0 11"/></svg></div>
-            <h3>A voice for every session, queued FIFO</h3>
-            <p>Each session can carry its own voice, rate and volume override. Every speech job snapshots those settings when queued, replies play strictly one after another, and stopping or replaying only replaces that session's queue.</p>
+            <h3>Summary-only speech — details on request</h3>
+            <p>When a run succeeds the server half speaks one short gist: the agent's <code>Summary for Lazy:</code> line, or the first meaningful sentences with code, tables, logs and “I'll check…” openers stripped. No rubbish. Say “read the full reply” or “what did it say about reconnect” when you want more.</p>
           </article>
           <article class="feature-card reveal">
-            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5c.5 4.6 2.4 6.5 7 7-4.6.5-6.5 2.4-7 7-.5-4.6-2.4-6.5-7-7 4.6-.5 6.5-2.4 7-7Z"/><path d="M19 15.5c.25 2.3 1.2 3.25 3.5 3.5-2.3.25-3.25 1.2-3.5 3.5-.25-2.3-1.2-3.25-3.5-3.5 2.3-.25 3.25-1.2 3.5-3.5Z"/></svg></div>
-            <h3>Uses the model already in your composer</h3>
-            <p>No extra key or separate assistant. A call sends your spoken prompt through the session's own composer, so it uses the selected model, agent, tools and context. The HUD and panel show which model is answering.</p>
+            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5.5 12.5 12 7 18.5"/><path d="M14 5.5 19.5 12 14 18.5" opacity=".55"/></svg></div>
+            <h3>Slash commands that always answer</h3>
+            <p><code>/lazy &lt;anything&gt;</code> talks to Lazy (questions, instructions, <code>help</code>, <code>status</code>, <code>mode</code>, <code>on/off</code>, <code>goal</code>, <code>look</code>); <code>/look &lt;session&gt;</code> summarises a session or project; <code>/brief &lt;goal&gt;</code> queues a structured goal prompt. Every reply appears as a toast, in the Lazy panel log, and is spoken when voice is on.</p>
           </article>
           <article class="feature-card reveal">
-            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.5 3.1 7.9 7.5 9.5 4.4-1.6 7.5-5 7.5-9.5V6L12 3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg></div>
-            <h3>Session-safe by design</h3>
-            <p>Starting a call stops only that session's audio. During a call only the call session speaks automatically; other sessions stay silent with Play buttons. Switching sessions hangs up with a clear toast, and a call never sends a global stop that would cut off another session.</p>
+            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.4 15.2 12 10 15.6V8.4Z" fill="currentColor" stroke="none"/></svg></div>
+            <h3>Auto and Manual replies with Play buttons</h3>
+            <p><b>Auto</b> reads one concise summary aloud when the agent finishes. <b>Manual</b> stays quiet and puts a <b>Play reply</b> button under every finished assistant reply — press it to hear the full reply (or <b>Replay</b> in Auto; <b>Stop</b> while playing). Switch from the pill, panel, palette, voice or <code>/lazy auto|manual</code>.</p>
           </article>
           <article class="feature-card reveal">
             <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M8 9.5h8M8 13h5"/><path d="M16.5 16.5h.01"/></svg></div>
-            <h3>Local by construction, recoverable by default</h3>
-            <p>Loopback daemon on <code>127.0.0.1:47654</code>, local Piper or SAPI voices, no API keys, no telemetry. If submit is refused Lazy stops dictation and retries; if the daemon is offline the HUD says so; a call with no speech ends itself. Context menu <b>Lazy: Read aloud</b> speaks any reply on demand.</p>
+            <h3>Lazy panel: ChatGPT-style chat + conversation log</h3>
+            <p>The <b>Lazy</b> side panel shows <b>LAZY CONVERSATION</b> (your voice and slash exchanges with Lazy), <b>THIS SESSION</b> (the session's turns with Play buttons and jump-to-message), the current model badge, voice and Voice on/off chips, Start call / Talk to Lazy / Send now / Interrupt, End and Auto | Manual control.</p>
+          </article>
+          <article class="feature-card reveal">
+            <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.5 3.1 7.9 7.5 9.5 4.4-1.6 7.5-5 7.5-9.5V6L12 3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg></div>
+            <h3>Session-safe, local, honest</h3>
+            <p>Loopback daemon on <code>127.0.0.1:47654</code>, Piper or SAPI voices, built-in Hex dictation, no API keys, no cloud, MIT. Per-session voices, FIFO queue, session-scoped stop; other sessions stay quiet during Lazy mode. If the queue request fails Lazy says so and never falls back to interrupting the agent. “Cancel” is refused honestly.</p>
           </article>
         </div>
       </div>
@@ -241,7 +242,7 @@
       <div class="wrap">
         <div class="sec-head reveal">
           <h2>Where Lazy fits</h2>
-          <p class="sec-lead">Hex dictation already lets you talk into the prompt. Lazy adds the Jarvis loop, talking replies, Play-by-reply control and session isolation — without moving anything to the cloud.</p>
+          <p class="sec-lead">Hex dictation lets you talk into the prompt. Lazy adds a Jarvis-style front desk: it answers questions about your sessions, writes and queues prompts without interrupting the agent, and reads back only the short version.</p>
         </div>
         <div class="table-wrap reveal">
           <table class="compare">
@@ -249,15 +250,19 @@
               <tr><th scope="col">Capability</th><th scope="col" class="hl">Lazy</th><th scope="col">Built-in Hex dictation only</th><th scope="col">Typical cloud voice plugin</th></tr>
             </thead>
             <tbody>
-              <tr><th scope="row">One-button hands-free call loop</th><td class="hl"><span class="yes">Yes</span> — listen → send → think → speak → listen</td><td>No — you click the mic, then press Send</td><td>Usually, if it supports voice at all</td></tr>
-              <tr><th scope="row">Auto + Manual replies with Play button per reply</th><td class="hl"><span class="yes">Yes</span> — Auto reads aloud; Manual shows Play on each reply</td><td>No spoken replies</td><td>Rare — usually auto-only or click-to-speak only</td></tr>
-              <tr><th scope="row">ChatGPT-style side panel</th><td class="hl"><span class="yes">Yes</span> — Lazy panel with chat, orb, mode and voice</td><td>No</td><td>Sometimes a separate window or web app</td></tr>
+              <tr><th scope="row">One-click Lazy mode loop</th><td class="hl"><span class="yes">Yes</span> — listen → route → speak → listen while the agent keeps working</td><td>No — you click the mic, then press Send</td><td>Usually, if it supports voice at all</td></tr>
+              <tr><th scope="row">Answers session / progress questions locally</th><td class="hl"><span class="yes">Yes</span> — status, last update, checklists, counts; no agent call</td><td>No</td><td>No — or sends it to the cloud model</td></tr>
+              <tr><th scope="row">Writes goals/tasks into prompts and queues them</th><td class="hl"><span class="yes">Yes</span> — <code>delivery: "queue"</code>; never steers or stops the agent</td><td>No — you type the prompt yourself</td><td>Rare</td></tr>
+              <tr><th scope="row">Summary-only speech (details on request)</th><td class="hl"><span class="yes">Yes</span> — one short gist per finished run; “read the full reply” for detail</td><td>No speech output</td><td>Often reads every token or uses a separate summary model</td></tr>
+              <tr><th scope="row">Slash commands that always answer</th><td class="hl"><span class="yes">Yes</span> — <code>/lazy</code>, <code>/look</code>, <code>/brief</code></td><td>No</td><td>No</td></tr>
+              <tr><th scope="row">Auto + Manual replies with Play button per reply</th><td class="hl"><span class="yes">Yes</span> — Auto speaks summaries; Manual shows Play reply on each reply</td><td>No spoken replies</td><td>Rare — usually auto-only</td></tr>
+              <tr><th scope="row">ChatGPT-style side panel + Lazy log</th><td class="hl"><span class="yes">Yes</span> — session turns, Lazy conversation log, model badge, controls</td><td>No</td><td>Sometimes a separate window or web app</td></tr>
               <tr><th scope="row">Speech recognition</th><td class="hl">OpenCode's built-in <b>Hex</b> dictation</td><td>Hex dictation</td><td>Cloud STT — audio leaves your machine</td></tr>
               <tr><th scope="row">Voice output</th><td class="hl">Local Piper neural or Windows SAPI</td><td>None</td><td>Cloud TTS — text and audio leave your machine</td></tr>
-              <tr><th scope="row">Uses the session's current model and tools</th><td class="hl"><span class="yes">Yes</span> — through the session composer</td><td>Yes (typed prompt)</td><td>Often a separate model with no project tools</td></tr>
-              <tr><th scope="row">Per-session voices &amp; FIFO queue</th><td class="hl"><span class="yes">Yes</span> — voice, rate, volume, mode per session</td><td>n/a</td><td>Global voice at best</td></tr>
-              <tr><th scope="row">Other sessions stay quiet during a call</th><td class="hl"><span class="yes">Yes</span> — only the call session auto-speaks</td><td>n/a</td><td>Not guaranteed</td></tr>
-              <tr><th scope="row">Works offline, no API key</th><td class="hl"><span class="yes">Yes</span> — after install, no cloud calls</td><td>Hex is local</td><td><span class="no">No</span> — account and network required</td></tr>
+              <tr><th scope="row">Uses the session's current model and tools</th><td class="hl"><span class="yes">Yes</span> — prompts run in that session</td><td>Yes (typed prompt)</td><td>Often a separate model with no project tools</td></tr>
+              <tr><th scope="row">Never interrupts the agent</th><td class="hl"><span class="yes">Yes</span> — no <code>prompt.stop</code>, no steering, no cancel; Interrupt only stops Lazy</td><td>n/a</td><td>Not guaranteed</td></tr>
+              <tr><th scope="row">Per-session voices, FIFO queue &amp; isolation</th><td class="hl"><span class="yes">Yes</span> — voice, rate, volume, mode per session; other sessions stay quiet</td><td>n/a</td><td>Global voice at best</td></tr>
+              <tr><th scope="row">Works offline, no API key</th><td class="hl"><span class="yes">Yes</span> — after install, no Lazy cloud calls</td><td>Hex is local</td><td><span class="no">No</span> — account and network required</td></tr>
             </tbody>
           </table>
         </div>
@@ -276,25 +281,27 @@
           <article class="pc-card pros reveal">
             <h3><span class="pc-badge">Pros</span> Why you'll like it</h3>
             <ul>
-              <li><b>Feels like a voice copilot, not a dictation button.</b> Orb animation, chat-style bubbles, phase labels, spoken reply, automatic re-listen, Interrupt and spoken “Lazy, stop”.</li>
-              <li><b>You choose the noise level.</b> Manual mode puts a Play reply button under every finished reply; Auto reads them as they arrive. Calls always speak automatically.</li>
-              <li><b>Reuses Hex.</b> No second microphone owner, no extra STT model to install or download; your Hex setup and vocabulary keep working.</li>
-              <li><b>Uses the model you already picked.</b> Same session, same model, same tools and context as typing.</li>
-              <li><b>Session-safe.</b> Per-session voices, per-session stop, per-session mode override; other sessions do not speak during a call and a call never fires a global stop.</li>
+              <li><b>Feels like a lab assistant, not a dictation button.</b> One click enters Lazy mode: orb animation, chat bubbles, Listen / Route / Speak steps, spoken answers, automatic re-listen and spoken “Lazy, stop”.</li>
+              <li><b>Answers questions about your work locally.</b> “Look at the AnyOS project session and tell me how much is completed” — status, last update, checklist or percentage progress, request and reply counts. No agent call, no interruption.</li>
+              <li><b>Writes the prompt for you — and never interrupts.</b> Instructions and goals become a structured prompt with a <code>Summary for Lazy:</code> line, sent with <code>delivery: "queue"</code>. While the agent works Lazy keeps listening so you can ask questions or queue more. Interrupt and End only affect Lazy.</li>
+              <li><b>Only the short version is spoken.</b> One gist per finished run — the agent's summary line or the first meaningful sentences; code, logs and rambling are stripped. “Read the full reply” or “what did it say about …” gives detail on request.</li>
+              <li><b>You choose the noise level.</b> Manual puts a Play reply button under every finished reply (full reply, only that session); Auto reads concise summaries as they finish. Calls always speak.</li>
+              <li><b>Slash commands always answer.</b> <code>/lazy</code>, <code>/look</code> and <code>/brief</code> reply with a toast, a Lazy panel log entry, and speech when voice is on.</li>
+              <li><b>Reuses Hex and your current model.</b> No second microphone owner, STT or API key. Prompts run in the same session with the selected model, agent, tools and context.</li>
               <li><b>Fully local speech, MIT licensed, zero npm runtime dependencies.</b> Loopback daemon, Piper or SAPI voices, readable source, one <code>README</code>.</li>
-              <li><b>Also speaks typed replies and any message on demand.</b> Auto mode covers every session; the context menu and the panel's Play buttons speak any assistant reply.</li>
             </ul>
           </article>
           <article class="pc-card cons reveal">
             <h3><span class="pc-badge">Cons</span> Know before you install</h3>
             <ul>
               <li><b>Needs OpenCode's built-in Hex dictation.</b> If your Desktop build or platform lacks <code>prompt.dictate</code> or Hex is not running, Call shows an error instead of listening.</li>
+              <li><b>The router is rule-based.</b> Unusual phrasings may be treated as agent instructions instead of questions. Cancelling a queued prompt is left to OpenCode's inbox — Lazy never removes or cancels agent work.</li>
+              <li><b>Progress is only quantitative when the reply gives a signal.</b> If the latest reply has no checklist or percentage, Lazy reports status, the last update and counts instead of inventing a number.</li>
               <li><b>Desktop plugin API is experimental.</b> Lazy targets contract 1.22 on OpenCode Desktop 2.6.x; future Desktop releases may need a plugin update.</li>
-              <li><b>The 2.2-second pause can send early.</b> A visible countdown warns you; <b>Send now</b> and <b>Interrupt</b> are always one click away.</li>
-              <li><b>A call lives in one session.</b> Switching sessions hangs up by design. One call at a time per window.</li>
-              <li><b>Play buttons need reply text.</b> Tool-only turns have nothing to read; very old turns are fetched from the local server when you press Play.</li>
+              <li><b>The 2.2-second pause can end a slow sentence early.</b> A visible countdown warns you; <b>Send now</b> handles it immediately.</li>
+              <li><b>One Lazy mode session per window.</b> Switching sessions hangs up by design. Play buttons need reply text; very old turns are fetched from the local server when pressed.</li>
               <li><b>Piper is an optional ~290 MB install</b> and adds roughly 1.5–4 s before speech starts. Windows SAPI works with zero setup; macOS/Linux voices are much less tested.</li>
-              <li><b>English-centric.</b> Speech sanitising and sample voices are tuned for English. There is no always-on wake word — starting a call is a click or a shortcut, so it never listens in the background.</li>
+              <li><b>English-centric, no always-on wake word.</b> Starting Lazy mode is a click (or a shortcut you bind), so it never listens in the background. Speech and sample voices are tuned for English.</li>
               <li><b>npm listing pending.</b> Install from GitHub today; the <code>opencode-lazy-voice</code> npm package is ready but publishing waits on npm registry login before directories like OpenDock can list it.</li>
             </ul>
           </article>
@@ -336,8 +343,8 @@
             <div class="inst-step">
               <span class="inst-n">3</span>
               <div>
-                <h3>Click Call — or open the Lazy panel</h3>
-                <p>Three pills appear above the prompt: <b>Call</b>, <b>Auto / Manual</b>, and <b>Voice on / off</b>. Open the <b>Lazy</b> tab in the session side region (or run <code>Lazy: Open Lazy chat</code>) for the ChatGPT-style panel.</p>
+                <h3>Click Call — or use slash commands</h3>
+                <p>Three pills appear above the prompt: <b>Call</b> (Lazy mode), <b>Auto / Manual</b>, and <b>Voice on / off</b>. Then just talk: ask Lazy about a session, or give the agent an instruction. You can also type <code>/lazy</code>, <code>/look &lt;session&gt;</code> or <code>/brief &lt;goal&gt;</code> in the composer, or open the <b>Lazy</b> side panel for the chat and conversation log.</p>
               </div>
             </div>
             <div class="inst-step">
@@ -361,11 +368,13 @@ lazy voice amy</code></pre></div>
             <div class="side-card">
               <h3>Command palette</h3>
               <ul class="cmd-list">
-                <li><code>Lazy: Voice call (start / send now / interrupt)</code><span>Jarvis loop</span></li>
-                <li><code>Lazy: End voice call</code><span>hang up cleanly</span></li>
+                <li><code>/lazy &lt;question | task&gt;</code><span>ask Lazy or queue a task</span></li>
+                <li><code>/look &lt;session or project&gt;</code><span>local status &amp; progress</span></li>
+                <li><code>/brief &lt;goal or task&gt;</code><span>writes + queues a goal prompt</span></li>
+                <li><code>Lazy: Voice call — Lazy mode</code><span>one-click Jarvis loop</span></li>
+                <li><code>Lazy: End Lazy mode</code><span>agent keeps working</span></li>
                 <li><code>Lazy: Toggle Auto / Manual replies</code><span>Play buttons</span></li>
                 <li><code>Lazy: Toggle automatic voice</code><span>voice on / off</span></li>
-                <li><code>Lazy: Stop speaking</code><span>silence now</span></li>
                 <li><code>Lazy: Cycle voice for this session</code><span>per-session voice</span></li>
                 <li><code>Lazy: Open Lazy chat</code><span>side panel</span></li>
                 <li><code>Lazy: Read aloud</code> (right-click a reply)<span>play any reply</span></li>
@@ -378,11 +387,11 @@ lazy mode manual | auto
 lazy voice amy | ryan | zira
 lazy test "Hello from Lazy."
 lazy daemon restart</code></pre></div>
-              <p class="fine">Inside OpenCode, the <code>/lazy</code> command accepts <code>on|off|auto|manual|status|stop|voice &lt;name&gt;|rate &lt;n&gt;|volume &lt;n&gt;|say &lt;text&gt;</code>.</p>
+              <p class="fine">Inside OpenCode Desktop: <code>/lazy</code>, <code>/look</code>, <code>/brief</code>. The server/TUI control command is <code>/lazyctl on|off|auto|manual|status|stop|voice &lt;name&gt;|rate &lt;n&gt;|volume &lt;n&gt;|say &lt;text&gt;</code>.</p>
             </div>
             <div class="side-card">
               <h3>Good to know</h3>
-              <p>Lazy keeps one voice call per window. Switching sessions ends the call with a toast, 60 seconds without speech ends it too, and anything spoken that starts with “Lazy, stop” hangs up without sending.</p>
+              <p>Lazy never calls <code>prompt.stop</code> or steers. Queued prompts wait behind the current turn, Interrupt only stops Lazy's voice, and switching sessions or saying “Lazy, stop” ends Lazy mode while the agent keeps working. 60 seconds without speech ends Lazy mode too.</p>
             </div>
           </aside>
         </div>
@@ -394,21 +403,24 @@ lazy daemon restart</code></pre></div>
       <div class="wrap">
         <div class="sec-head reveal">
           <h2>Two plugin halves, one loopback daemon.</h2>
-          <p class="sec-lead">The Desktop half orchestrates the built-in dictation and renders the UI. The server half turns finished assistant text into speech. The daemon owns voices, queue order and session rules.</p>
+          <p class="sec-lead">The Desktop half runs Lazy mode, routes what you say, answers session questions locally and queues structured prompts. The server half turns a finished turn into one short spoken summary. The daemon owns voices, queue order and session rules.</p>
         </div>
         <div class="arch-grid">
           <article class="arch-card reveal">
             <h3>Desktop half <code>gui/init.ts</code></h3>
-            <p>Capabilities <code>network</code> + <code>server-write</code>. Owns the Call / Auto-Manual / Voice pills, the animated HUD, the Lazy panel, the per-message footer slot and the message menu item. Drives <code>prompt.dictate</code>, <code>prompt.submit</code> and <code>prompt.stop</code>; caches reply text for Play buttons; tells the daemon which session is in a call.</p>
+            <p>Capabilities <code>network</code> + <code>server-write</code>. Owns the Call / Auto-Manual / Voice pills, the HUD, the Lazy panel and conversation log, the footer Play buttons, the Read aloud menu and the <code>/lazy</code>, <code>/look</code>, <code>/brief</code> slash commands. Only toggles <code>prompt.dictate</code>; never calls <code>prompt.submit</code> or <code>prompt.stop</code>. Agent prompts go to <code>POST /api/session/{id}/prompt</code> with <code>delivery: "queue"</code>.</p>
           </article>
           <article class="arch-card reveal">
             <h3>Server half <code>server/index.ts</code></h3>
-            <p>Plugin id <code>lazy</code>. Subscribes to session events, forwards finished text parts to <code>/speak</code> marked <code>auto: true</code>, stops a session's old speech when a new run starts, announces failures, and registers the <code>/lazy</code> command. It never restricts which project folder you work in.</p>
+            <p>Plugin id <code>lazy</code>. Collects <code>session.text.ended</code> parts per turn and speaks one <code>summarizeForSpeech()</code> gist on <code>session.execution.succeeded</code> (preferring <code>Summary for Lazy:</code>), stops a session's old speech on a new run, announces failures briefly, and registers the <code>/lazyctl</code> command. Never restricts the project folder, never stops the agent.</p>
           </article>
           <article class="arch-card reveal">
             <h3>Voice daemon <code>runtime/</code></h3>
             <p>Zero-dependency Node on <code>127.0.0.1:47654</code>. Keeps <code>sessionPrefs</code> (voice, rate, volume, mode), snapshots them into every FIFO job, enforces Auto / Manual and call rules, speaks through Piper or Windows SAPI, and reports state on <code>/health</code>. Also ships the <code>lazy</code> CLI.</p>
           </article>
+        </div>
+        <div class="diagram-card reveal" style="margin-top:16px">
+          <p class="diagram-note" style="margin-top:0"><b>Summary speech:</b> <code>lib/summarize.mjs</code> strips code fences, tables, links and inline code; skips acknowledgements and “I'll check…” openers; prefers a <code>Summary for Lazy:</code> / <code>Summary:</code> line; caps the gist at ~260 characters. <code>progressFromText</code> reads <code>- [x]</code> checklists and explicit percentages. “Read the full reply” and the Play button use the full reply instead.</p>
         </div>
       </div>
     </section>
@@ -426,15 +438,27 @@ lazy daemon restart</code></pre></div>
           </details>
           <details>
             <summary>What is the difference between Auto and Manual mode?</summary>
-            <p><b>Auto</b>: each finished assistant reply is read aloud automatically — from typed prompts or calls — through this session's voice, one after another. <b>Manual</b>: automatic replies stay quiet and every finished assistant reply gets a <b>Play reply</b> button in the timeline footer (and in the Lazy panel). Press it and Lazy speaks just that reply, replacing only that session's current audio; the button becomes <b>Stop</b>. Voice calls always speak automatically, even in Manual mode, because a silent call makes no sense. You can also keep a per-session override, which is stored in <code>sessionPrefs</code>.</p>
+            <p><b>Auto</b>: when a run succeeds, Lazy speaks <b>one short summary</b> of that turn (the agent's <code>Summary for Lazy:</code> line or the first meaningful sentences — no code or logs) through this session's voice, one after another. <b>Manual</b>: automatic summaries stay quiet and every finished assistant reply gets a <b>Play reply</b> button in the timeline footer and the Lazy panel. Pressing Play reads the <b>full reply</b>, replacing only that session's audio; the button becomes <b>Stop</b>. Lazy mode always speaks its own answers and summaries, even in Manual. Per-session overrides live in <code>sessionPrefs</code>.</p>
           </details>
           <details>
-            <summary>Will it disturb the agent's work or other sessions?</summary>
-            <p>Lazy sends speech through the session's own composer only when you start a call or press Send now, and it only interrupts a running turn when you press <b>Interrupt</b> or End during a turn. Starting a call stops only that session's audio. While a call is active, automatic replies from other sessions are held back — they don't play over your call and still get Play buttons. Switching sessions hangs up the call. Stopping or replaying speech is always scoped to one session.</p>
+            <summary>Will Lazy ever interrupt or disturb the agent?</summary>
+            <p>No. Lazy never calls <code>prompt.stop</code>, never steers mid-turn and never cancels work. Prompts it writes are sent to <code>POST /api/session/{id}/prompt</code> with <code>delivery: "queue"</code>: if the agent is busy the prompt waits its turn and runs when the current work finishes. While it waits, Lazy keeps listening — you can ask questions or queue more. <b>Interrupt</b> and <b>Stop voice</b> only stop Lazy's own speech; <b>End</b>, switching sessions or “Lazy, stop” leaves Lazy mode and the agent keeps working. Saying “cancel” gets an honest refusal. Other sessions stay silent during Lazy mode and keep their Play buttons.</p>
+          </details>
+          <details>
+            <summary>How does Lazy answer questions about my sessions?</summary>
+            <p>Questions like “look at the AnyOS project session and tell me how much is completed”, “what's going on in this session” or “what is the agent doing” are handled locally — no agent call. Lazy matches sessions by title or folder across the app list and <code>GET /api/session?limit=100</code>, then reports status (idle, working, waiting for permission/question, error), a summary of the last update, checklists or percentages found in the latest reply, and request/reply counts. If there is no checklist or percentage it reports status and the last update instead of inventing a number.</p>
+          </details>
+          <details>
+            <summary>How does Lazy write prompts, and does it only speak summaries?</summary>
+            <p>For an instruction or goal (“set a goal to add reconnect tests…”) Lazy composes a structured prompt: a short title, <code>Goal:</code> or <code>Request:</code>, instructions to work autonomously and verify the change, and a required final line like <code>Summary for Lazy: &lt;what you did and the result&gt;</code>. The server half collects the turn's text parts and, on success, speaks only the summary line — or, if the agent omitted it, one or two meaningful sentences with Markdown, code, tables and “I'll check…” openers stripped (max ~260 characters). Say “read the full reply” or ask “what did it say about reconnect” when you want detail; the Play button also reads the full reply.</p>
+          </details>
+          <details>
+            <summary>What are the slash commands?</summary>
+            <p><code>/lazy &lt;anything&gt;</code> talks to Lazy using the same router as voice, plus control words: <code>help</code>, <code>status</code>, <code>on</code>, <code>off</code>, <code>auto</code>, <code>manual</code>, <code>mode</code>, <code>look</code>, <code>goal</code>, <code>brief</code>, <code>voice</code>, <code>stop</code>, <code>ask</code>. <code>/look &lt;session&gt;</code> summarises a session or project locally. <code>/brief &lt;goal or task&gt;</code> writes a goal prompt and queues it. They always answer: a toast, an entry in the Lazy panel conversation log, and speech when voice is on. The server/TUI control command is <code>/lazyctl</code>.</p>
           </details>
           <details>
             <summary>Does it use the AI model I'm currently using?</summary>
-            <p>Yes. Calls submit through the active session's composer, so the selected model, agent, tools and conversation context all apply. The HUD and the Lazy panel show the current model name (for example <code>DeepSeek V4.1 Flash</code>). Lazy adds no separate model and no API key of its own.</p>
+            <p>Yes. Lazy's prompts are queued into the active session, so the selected model, agent, tools and conversation context all apply. The HUD and the Lazy panel show the current model name (for example <code>DeepSeek V4.1 Flash</code>). Lazy answers only its own local questions (help, status, session lookups, voice/mode control); everything else goes to your model. It adds no separate model and no API key of its own.</p>
           </details>
           <details>
             <summary>What happened to my old settings and Piper voices?</summary>
@@ -442,7 +466,7 @@ lazy daemon restart</code></pre></div>
           </details>
           <details>
             <summary>Why is there no “Hey Lazy” wake word?</summary>
-            <p>An always-on wake word would need the microphone open in the background and a separate speech engine — exactly what Lazy is designed to avoid. Start a call from the pill, the panel, the palette command, or bind that command to a shortcut you like; during a call, saying “Lazy, stop” hangs up.</p>
+            <p>An always-on wake word would need the microphone open in the background and a separate speech engine — exactly what Lazy is designed to avoid. Start Lazy mode from the pill, the panel or the palette command (you can bind that command to a shortcut); inside Lazy mode, saying “Lazy, stop” leaves Lazy mode.</p>
           </details>
           <details>
             <summary>Can I use it in any project folder, and what starts the daemon?</summary>
@@ -462,7 +486,7 @@ lazy daemon restart</code></pre></div>
         <div class="final-card reveal">
           <div>
             <h2>Stop typing. Start talking.</h2>
-            <p>One button, a Jarvis-style orb, Play buttons when you want quiet, and voices that stay in their own sessions. Local, MIT, no API keys.</p>
+            <p>One button, a Jarvis-style orb, local answers about your sessions, prompts written and queued without interrupting the agent, summary-only speech, Play buttons when you want quiet, and voices that stay in their own sessions. Local, MIT, no API keys.</p>
           </div>
           <div class="final-actions">
             <a class="primary-btn" href="#install">Install Lazy</a>
@@ -478,7 +502,7 @@ lazy daemon restart</code></pre></div>
       <div class="foot-row">
         <div class="foot-brand">
           <svg class="brand-mark small" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="#101822" stroke="#33414f"/><circle cx="16" cy="16" r="8.6" fill="none" stroke="#ffb454" stroke-width="1.5" opacity=".55"/><circle cx="16" cy="16" r="4.4" fill="none" stroke="#ffb454" stroke-width="1.8" opacity=".8"/><circle cx="16" cy="16" r="2.4" fill="#ffb454"/></svg>
-          <div><b>LAZY</b> <span>voice copilot for OpenCode Desktop · v4.0.0 · MIT</span></div>
+          <div><b>LAZY</b> <span>voice copilot for OpenCode Desktop · v4.1.0 · MIT</span></div>
         </div>
         <nav class="foot-links" aria-label="Footer">
           <a href="#how">How it works</a><a href="#features">Features</a><a href="#compare">Compare</a><a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/geethudinoyt/opencode-lazy-voice" target="_blank" rel="noopener">GitHub</a>
@@ -491,6 +515,6 @@ lazy daemon restart</code></pre></div>
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=10" defer></script>
+  <script src="app.js?v=12" defer></script>
 </body>
 </html>

@@ -9,6 +9,7 @@ import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { summarizeForSpeech } from "../lib/summarize.mjs"
 
 const ID = "lazy"
 const DEFAULT_PORT = 47654
@@ -62,7 +63,9 @@ export default Plugin.define({
     const port = Number(options.port ?? env("PORT", "OPENCODE_VOICE_PORT") ?? DEFAULT_PORT) || DEFAULT_PORT
     const base = `http://127.0.0.1:${port}`
     const daemonPath = String(options.daemonPath ?? env("DAEMON", "OPENCODE_VOICE_DAEMON") ?? defaultDaemonPath())
-    const stream = options.stream !== false
+    // By default a finished turn is summarised into one short spoken gist when the run
+    // succeeds. Set options.stream = true to speak every finished text part instead.
+    const speakEachPart = options.stream === true
     const announceFailures = options.announceFailures !== false
     let lastSpawnAt = 0
 
@@ -168,8 +171,22 @@ export default Plugin.define({
     }
 
     // ---------- session event handling ----------
+    // Lazy never steers or interrupts the agent: it only listens, queues prompts through
+    // the API (see the Desktop plugin) and turns a finished turn into one short summary.
     const seen = new Set<string>()
     const pendingFinal = new Map<string, string[]>()
+
+    async function speakSummary(sid: string, combined: string, eventID: string) {
+      const summary = summarizeForSpeech(combined)
+      if (!summary) return
+      await speak({
+        text: summary,
+        sessionID: sid,
+        eventID,
+        source: "plugin",
+        summary: true,
+      })
+    }
 
     async function handleEvent(ev: any) {
       const type = ev?.type
@@ -197,37 +214,25 @@ export default Plugin.define({
           const first = seen.values().next().value
           if (first !== undefined) seen.delete(first)
         }
-        if (!stream) {
-          const list = pendingFinal.get(sid) ?? []
-          list.push(text)
-          pendingFinal.set(sid, list)
+        if (speakEachPart) {
+          // Optional live mode: summarise each text part as it finishes.
+          await speakSummary(sid, text, String(ev.id ?? `part:${key}`))
           return
         }
-        await speak({
-          text,
-          sessionID: sid,
-          messageID: mid,
-          ordinal,
-          eventID: ev.id,
-          source: "plugin",
-        })
+        // Default: collect the turn's text parts; one concise summary is spoken when it ends.
+        const list = pendingFinal.get(sid) ?? []
+        list.push(text)
+        pendingFinal.set(sid, list)
         return
       }
 
       if (type === "session.execution.succeeded") {
         const sid = data.sessionID
         if (!sid) return
-        if (!stream) {
-          const list = pendingFinal.get(sid) ?? []
-          pendingFinal.delete(sid)
-          if (list.length) {
-            await speak({
-              text: list.join("\n\n"),
-              sessionID: sid,
-              eventID: `final:${sid}:${ev.id}`,
-              source: "plugin",
-            })
-          }
+        const list = pendingFinal.get(sid) ?? []
+        pendingFinal.delete(sid)
+        if (!speakEachPart && list.length) {
+          await speakSummary(sid, list.join("\n\n"), `final:${sid}:${ev.id}`)
         }
         return
       }
@@ -238,8 +243,8 @@ export default Plugin.define({
         pendingFinal.delete(sid)
         if (!announceFailures) return
         const detail = String(data?.error?.message ?? data?.error?.type ?? "").trim()
-        const text = detail ? `The run failed. ${detail.slice(0, 260)}` : "The run failed."
-        await speak({ text, sessionID: sid, eventID: `fail:${ev.id}`, source: "plugin" })
+        const text = detail ? `The run failed. ${summarizeForSpeech(detail, { maxChars: 160 })}` : "The run failed."
+        await speak({ text, sessionID: sid, eventID: `fail:${ev.id}`, source: "plugin", auto: true })
         return
       }
 
@@ -275,7 +280,7 @@ export default Plugin.define({
     // ---------- /lazy command ----------
     async function runCommand(rawArgs: string) {
       let raw = String(rawArgs ?? "").trim()
-      const prefix = raw.match(/^\/?lazy(?:\s+|$)/i)
+      const prefix = raw.match(/^\/?lazyctl(?:\s+|$)/i)
       if (prefix) raw = raw.slice(prefix[0].length).trim()
       const parts = raw.split(/\s+/).filter(Boolean)
       const sub = (parts.shift() ?? "status").toLowerCase()
@@ -399,9 +404,9 @@ export default Plugin.define({
     try {
       cmdReg = await ctx.command.transform((editor: any) => {
         editor.add({
-          name: "lazy",
+          name: "lazyctl",
           description:
-            "Lazy voice copilot: [on|off|toggle|auto|manual|mode <auto|manual>|status|stop|voices|voice <name>|rate <-10..10>|volume <0..100>|say <text>]",
+            "Lazy voice copilot (TUI control): [on|off|toggle|auto|manual|mode <auto|manual>|status|stop|voices|voice <name>|rate <-10..10>|volume <0..100>|say <text>]",
           execute: async ({ prompt }: any) => {
             try {
               await runCommand(prompt?.text ?? "")
@@ -412,10 +417,10 @@ export default Plugin.define({
         })
       })
     } catch (err: any) {
-      log(`could not register /lazy command: ${err?.message ?? err}`)
+      log(`could not register /lazyctl command: ${err?.message ?? err}`)
     }
 
-    log(`loaded (port ${port}, stream=${stream})`)
+    log(`loaded (port ${port}, speakEachPart=${speakEachPart}, summary speech on)`)
 
     return async () => {
       abort.abort()

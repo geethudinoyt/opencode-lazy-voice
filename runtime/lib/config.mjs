@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const APP = "lazy";
-export const VERSION = "4.0.0";
+export const VERSION = "4.1.0";
 export const DEFAULT_PORT = 47654;
 /** Folder name used before the Lazy rename (migrated on first run). */
 const LEGACY_APP = "opencode-voice";

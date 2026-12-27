@@ -1,36 +1,38 @@
-// Lazy — voice copilot for OpenCode Desktop (window half).
+// Lazy — Jarvis-style voice copilot for OpenCode Desktop (window half).
 //
-// A ChatGPT/Jarvis-style voice layer built on OpenCode's *built-in Hex dictation*:
+// One click on "Call" enters *Lazy mode* (built on OpenCode's built-in Hex dictation):
 //
-//   Call → built-in Hex dictation listens and writes live into the composer (orb + waveform animation)
-//        → when you pause (or click "Send now") Lazy calls `prompt.submit`;
-//          OpenCode's dictation-aware submit finishes the transcript and sends it
-//        → OpenCode works with the session's current model
-//        → Lazy reads the reply with this session's voice (calls always speak automatically)
-//        → when the reply has been spoken, dictation starts again automatically
-//        → "Interrupt" cuts in; "End" or "Lazy, stop" hangs up.
+//   Listening  → built-in Hex dictation writes live into the composer (orb + waveform animation)
+//              → when you pause (or click "Send now") Lazy stops dictation, captures the words,
+//                restores your own draft, and routes the request:
+//                  • question about a session / project → answered locally by Lazy
+//                    (status, last update, progress — reads sessions, timeline or server history)
+//                  • "read the full reply" / "what did it say about X" → reads details on request
+//                  • control: "Lazy, stop", "manual mode", "switch voice", "help", "model"
+//                  • anything else → Lazy writes a structured prompt (goal + task + "Summary for Lazy")
+//                    and queues it with delivery:"queue". The agent is NEVER steered, stopped or
+//                    interrupted; queued work waits for the current turn to finish.
+//              → Lazy answers / acknowledges with one short spoken line, then listens again.
+//   Agent work → OpenCode keeps working with the session's current model. While it works you can
+//                keep asking Lazy things or queue more instructions. When the run completes the
+//                server half speaks ONE short summary (never the whole reply); listening pauses
+//                just for that speech and restarts automatically.
+//   Interrupt  → stops only Lazy's own speech and listens again. End / switching sessions /
+//                "Lazy, stop" leaves the agent working.
 //
-// Outside a call, assistant replies follow the reply mode:
-//   - Auto:   replies are read aloud automatically (per-session FIFO queue)
-//   - Manual: every finished assistant reply gets a Play button in the timeline footer
-//
-// Extra surfaces:
-//   - Composer pills: Call (contextual), Auto/Manual, Voice on/off
-//   - "Lazy" side panel: ChatGPT-style chat of this session with per-reply Play buttons,
-//     current model badge, mode + voice controls and the call orb
-//   - Timeline message footer: Play reply / Replay / Stop under every assistant reply
-//   - Context-menu action: Lazy: Read aloud
+// Outside a call, assistant replies follow the reply mode: Auto reads one concise summary aloud;
+// Manual puts a Play reply button under every finished assistant reply (the Lazy panel has the
+// same buttons and a record of Lazy conversations). Slash commands /lazy, /look and /brief use
+// the same router and always answer with a toast, a panel entry and (when voice is on) speech.
 //
 // Everything is session-scoped: one session's voice, queue, stop and call never touch another.
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 
 const DEFAULT_PORT = 47654;
-const SILENCE_MS = 2200; // pause in new words after which the turn is sent
+const SILENCE_MS = 2200; // pause in new words after which Lazy handles the utterance
 const MIN_LISTEN_MS = 650; // never auto-send in the first moments of listening
-const GRACE_AFTER_EXECUTION_MS = 800; // let TTS start after execution ends before listening again
-const SEND_FALLBACK_MS = 2200; // prompt.submit didn't produce a submit → fallback
-const IDLE_SILENCE_END_MS = 60000; // listening with no words at all → end the call
+const IDLE_SILENCE_END_MS = 60000; // listening with no words at all → leave Lazy mode
 const WAVE_BARS = 28;
 const PANEL_TURNS = 40;
 
@@ -83,9 +85,8 @@ function palette() {
 }
 
 function accentRawFor(phase) {
-  if (phase === "thinking") return RAW.blue;
   if (phase === "speaking") return RAW.green;
-  if (phase === "sending") return RAW.amber2;
+  if (phase === "handling") return RAW.amber2;
   return RAW.amber;
 }
 
@@ -143,6 +144,7 @@ export default plugin.defineWindow((ctx) => {
     animT: 0,
     frame: 0,
     messages: new Map(), // `${sessionID}::${messageID}` -> { parts, full, fetching, failed }
+    lazyLog: [], // Jarvis conversation shown in the Lazy panel ({ role, text, at })
     pendingPlay: null, // { sessionId, messageId, at } while a manual Play request is in flight
   };
 
@@ -632,12 +634,662 @@ export default plugin.defineWindow((ctx) => {
     await playMessage(sessionId, messageId);
   }
 
-  // ---------- call state machine ----------
+  // ---------- Lazy conversation log / Jarvis routing ----------
+  const SPEECH_GRACE_MS = 500;
+  const SPEECH_WAIT_MS = 1800;
+  const DICTATION_STOP_MS = 120;
+  const MAX_LOG = 12;
+  const MAX_READ_CHARS = 1400;
+
+  function pushLog(role, text) {
+    const t = String(text == null ? "" : text).trim();
+    if (!t) return;
+    state.lazyLog.push({ role: role === "user" ? "user" : "lazy", text: t.length > 800 ? t.slice(0, 799) + "…" : t, at: now() });
+    if (state.lazyLog.length > MAX_LOG) state.lazyLog.splice(0, state.lazyLog.length - MAX_LOG);
+    refresh();
+  }
+
+  function extractDictated(raw, base) {
+    const r = String(raw == null ? "" : raw);
+    const b = String(base == null ? "" : base);
+    if (!b) return r;
+    if (r.indexOf(b) === 0) return r.slice(b.length).replace(/^\s+/, "");
+    if (r.length >= b.length && r.slice(r.length - b.length) === b) return r.slice(0, r.length - b.length).replace(/\s+$/, "");
+    return r;
+  }
+
+  function stripWake(raw) {
+    return String(raw == null ? "" : raw)
+      .trim()
+      .replace(/^(?:(?:hey|ok|okay|hi)\s+)?(?:lazy|jarvis)\b[\s,!.:;-]*/i, "")
+      .trim();
+  }
+  function normalizeUtterance(raw) {
+    return stripWake(raw).toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, " ").replace(/[.!?]+$/g, "").trim();
+  }
+  function cleanInstruction(raw) {
+    return String(raw == null ? "" : raw)
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^(?:please\s+)/i, "")
+      .replace(/[.!?]+$/, "")
+      .trim();
+  }
+
+  // ----- tiny local summarisers (same behaviour as lib/summarize.mjs) -----
+  function gCleanInline(text) {
+    return String(text == null ? "" : text)
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/`([^`]*)`/g, "$1")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/(\*\*|__)(.*?)\1/g, "$2")
+      .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=$|[\s).,!?:;])/g, "$1$2")
+      .replace(/~~(.*?)~~/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  function gStrip(text) {
+    const lines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n");
+    const out = [];
+    let inCode = false;
+    let para = [];
+    const flush = function () {
+      if (para.length) {
+        out.push(gCleanInline(para.join(" ")));
+        para = [];
+      }
+    };
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (/^```/.test(line) || /^~~~/.test(line)) {
+        inCode = !inCode;
+        flush();
+        continue;
+      }
+      if (inCode) continue;
+      if (!line) {
+        flush();
+        continue;
+      }
+      if (/^\|?\s*:?-{2,}/.test(line)) continue;
+      const h = line.match(/^#{1,6}\s+(.*)$/);
+      if (h) {
+        flush();
+        out.push(gCleanInline(h[1]));
+        continue;
+      }
+      const b = line.match(/^\s*(?:[-*+•]|\d+[.)])\s+(.*)$/);
+      if (b) {
+        flush();
+        const c = gCleanInline(b[1]);
+        if (c) out.push(c);
+        continue;
+      }
+      para.push(line.replace(/^\s*>\s?/, ""));
+    }
+    flush();
+    return out;
+  }
+  function gMarker(text) {
+    const lines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n");
+    let found = "";
+    let inCode = false;
+    for (const line of lines) {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) continue;
+      const m = line.match(/^\s*(?:[-*>#]+\s*)?\*{0,2}(?:summary for lazy|lazy summary|summary)\*{0,2}\s*[:\-–—]\s*\*{0,2}\s*(.+)$/i);
+      if (m) found = gCleanInline(m[1]);
+    }
+    return found;
+  }
+  function gTruncate(text, maxChars) {
+    const t = String(text == null ? "" : text).trim();
+    if (t.length <= maxChars) return t;
+    const cut = t.slice(0, Math.max(1, maxChars - 1));
+    const at = cut.lastIndexOf(" ");
+    let out = (at > maxChars * 0.5 ? cut.slice(0, at) : cut).replace(/[\s,;:\-–—]+$/, "");
+    if (out && !/[.!?…]$/.test(out)) out += "…";
+    return out;
+  }
+  const G_OPENER = /^(?:sure|okay|ok|done|great|alright|all right|got it|will do|happy to help|i'?ll\b|i will\b|i am going to\b|i'?m going to\b|let me\b|first,?\s+i'?ll\b|now\s+i'?ll\b|looking\b|checking\b|running\b|i'?m checking\b|i'?ll check\b)/i;
+  const G_TRIVIAL = /^(?:done|finished|completed|all set|ok|okay|sure|yes|no|great|thanks)[.!]*$/i;
+  function guiSummarize(text, maxChars) {
+    const max = maxChars || 240;
+    const raw = String(text == null ? "" : text).trim();
+    if (!raw) return "";
+    const marker = gMarker(raw);
+    if (marker) return gTruncate(marker, Math.max(max, 200));
+    const sentences = [];
+    for (const p of gStrip(raw)) {
+      for (const s of p.split(/(?<=[.!?…])\s+/)) {
+        const t = gCleanInline(s).replace(/^[\-–—:;,\s]+|[\s:;,\-–—]+$/g, "").trim();
+        if (t) sentences.push(t);
+      }
+    }
+    if (!sentences.length) return "";
+    const meaningful = sentences.filter(function (s) {
+      return !G_TRIVIAL.test(s) && !G_OPENER.test(s);
+    });
+    const pool = meaningful.length ? meaningful : sentences;
+    const joined = pool.join(" ");
+    if (joined.length <= max && pool.length <= 3) return joined;
+    let out = "";
+    let used = 0;
+    for (const s of pool) {
+      if (used >= 2) break;
+      if (out && out.length + 1 + s.length > max) break;
+      if (!out && s.length > max) {
+        out = gTruncate(s, max);
+        used++;
+        break;
+      }
+      out = out ? out + " " + s : s;
+      used++;
+    }
+    return out || gTruncate(pool[0], max);
+  }
+  function gProgress(text) {
+    const raw = String(text == null ? "" : text);
+    const re = /^\s*[-*+]\s*\[([ xX])\]\s+/gm;
+    let total = 0;
+    let done = 0;
+    let m;
+    while ((m = re.exec(raw))) {
+      total++;
+      if (m[1].toLowerCase() === "x") done++;
+    }
+    if (total >= 2) return { kind: "checklist", done: done, total: total, percent: Math.round((done / total) * 100) };
+    const pre = /(?:^|[^\d])(\d{1,3})\s?%/g;
+    let last = null;
+    while ((m = pre.exec(raw))) {
+      const n = Number(m[1]);
+      if (n >= 0 && n <= 100) last = n;
+    }
+    if (last != null && /\b(?:complete|completed|completion|progress|done|finished|implemented|ready)\b/i.test(raw)) return { kind: "percent", percent: last };
+    return null;
+  }
+  function gTitle(text) {
+    const words = gCleanInline(text)
+      .replace(/^(?:please\s+)?(?:can you\s+|could you\s+|would you\s+)?/i, "")
+      .replace(/^(?:set\s+(?:a\s+|the\s+)?goal(?:\s+(?:to|for|of))?|make\s+it\s+(?:a\s+)?goal\s+to|goal\s*[:,]?)\s+/i, "")
+      .split(/\s+/)
+      .filter(Boolean);
+    const slice = words.slice(0, 9).join(" ");
+    if (!slice) return "Voice request";
+    return slice.charAt(0).toUpperCase() + slice.slice(1) + (words.length > 9 ? "…" : "");
+  }
+  function gFullForSpeech(text) {
+    let t = String(text == null ? "" : text);
+    t = t.replace(/^\s*(?:[-*>#]+\s*)?\*{0,2}(?:summary for lazy|lazy summary)\*{0,2}\s*[:\-–—]\s*.*$/gim, " ");
+    t = t.replace(/```[\s\S]*?```/g, " Code block omitted. ");
+    const cleaned = gStrip(t).join(" ");
+    return gTruncate(cleaned, MAX_READ_CHARS);
+  }
+
+  // ----- session lookup / status answers (answered locally, never sent to the agent) -----
+  function routedSessionId() {
+    try {
+      const r = Sessions && typeof Sessions.Routed === "function" ? Sessions.Routed() : null;
+      if (r && r.id) return String(r.id);
+    } catch (e) {}
+    return state.call && state.call.sessionId ? state.call.sessionId : "";
+  }
+  function listSessions() {
+    const out = [];
+    const seen = {};
+    const add = function (arr) {
+      if (!Array.isArray(arr)) return;
+      for (const s of arr) {
+        if (s && s.id && !seen[s.id]) {
+          seen[s.id] = 1;
+          out.push(s);
+        }
+      }
+    };
+    try {
+      if (Sessions && typeof Sessions.List === "function") add(Sessions.List());
+    } catch (e) {}
+    try {
+      if (Sessions && typeof Sessions.List === "function") add(Sessions.List({ server: "*" }));
+    } catch (e) {}
+    try {
+      if (Sessions && typeof Sessions.Open === "function") add(Sessions.Open());
+    } catch (e) {}
+    return out;
+  }
+  function sessionById(sessionId) {
+    if (!sessionId) return null;
+    try {
+      if (Sessions && typeof Sessions.Get === "function") {
+        const s = Sessions.Get(String(sessionId));
+        if (s) return s;
+      }
+    } catch (e) {}
+    try {
+      if (Sessions && typeof Sessions.Routed === "function") {
+        const r = Sessions.Routed();
+        if (r && String(r.id) === String(sessionId)) return r;
+      }
+    } catch (e) {}
+    const list = listSessions();
+    for (let i = 0; i < list.length; i++) if (String(list[i].id) === String(sessionId)) return list[i];
+    return null;
+  }
+  function sessionBusy(sessionId) {
+    if (!sessionId) return false;
+    if (state.call && state.call.sessionId === String(sessionId) && state.call.agentBusy) return true;
+    const s = sessionById(sessionId);
+    if (!s) return false;
+    const st = s.status;
+    return !!(s.busy || st === "busy" || st === "waiting-permission" || st === "waiting-question");
+  }
+  function sessionStatusWord(s) {
+    const st = s && s.status;
+    if (st === "waiting-permission") return "waiting for your permission";
+    if (st === "waiting-question") return "waiting for your answer to a question";
+    if (st === "error") return "idle after an error";
+    if ((s && s.busy) || st === "busy") return "still working on it";
+    return "idle right now";
+  }
+  function byUpdatedDesc(a, b) {
+    return (Number(b && b.updated) || 0) - (Number(a && a.updated) || 0);
+  }
+  function compactText(s) {
+    return String(s == null ? "" : s).toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+  function sessionScore(query, s) {
+    if (!query) return 0;
+    const q = String(query).toLowerCase().trim();
+    const title = String(s.title || "").toLowerCase();
+    const dir = String(s.directory || "").replace(/\\/g, "/").toLowerCase();
+    const base = dir.split("/").filter(Boolean).pop() || "";
+    const cq = compactText(q);
+    let score = 0;
+    if (cq.length >= 3) {
+      if (compactText(title).indexOf(cq) >= 0) score += 12;
+      if (compactText(base).indexOf(cq) >= 0) score += 14;
+      else if (compactText(dir).indexOf(cq) >= 0) score += 8;
+    }
+    const toks = q.split(/\s+/).filter(function (w) {
+      return w.length >= 2;
+    });
+    for (const tok of toks) {
+      if (title.indexOf(tok) >= 0) score += 4;
+      if (base.indexOf(tok) >= 0) score += 5;
+      else if (dir.indexOf(tok) >= 0) score += 2;
+      else if (tok.length >= 4 && (title.indexOf(tok.slice(0, 4)) >= 0 || base.indexOf(tok.slice(0, 4)) >= 0)) score += 1;
+    }
+    return score;
+  }
+  function findSessionForQuery(query, extraList) {
+    const seenIds = {};
+    const all = [];
+    const merged = listSessions().concat(Array.isArray(extraList) ? extraList : []);
+    for (const s of merged) {
+      if (s && s.id && !seenIds[String(s.id)]) {
+        seenIds[String(s.id)] = 1;
+        all.push(s);
+      }
+    }
+    all.sort(byUpdatedDesc);
+    const q = String(query || "").trim();
+    const rid = routedSessionId();
+    if (!q) {
+      const routed = rid ? sessionById(rid) : null;
+      if (routed) return { session: routed, query: q, others: [] };
+      if (rid) return { session: { id: rid, title: "This session", directory: "" }, query: q, others: all.slice(0, 4) };
+      return { session: all[0] || null, query: q, others: all.slice(1, 4), fallback: true };
+    }
+    const scored = all
+      .map(function (s) {
+        return { s: s, score: sessionScore(q, s) };
+      })
+      .filter(function (x) {
+        return x.score > 0;
+      })
+      .sort(function (a, b) {
+        return b.score - a.score || byUpdatedDesc(a.s, b.s);
+      });
+    if (!scored.length) return { session: null, query: q, others: all.slice(0, 4) };
+    if (scored.length > 1 && scored[0].score === scored[1].score && rid) {
+      const idx = scored.findIndex(function (x) {
+        return String(x.s.id) === String(rid);
+      });
+      if (idx > 0) scored.unshift(scored.splice(idx, 1)[0]);
+    }
+    return { session: scored[0].s, query: q, others: scored.slice(1, 3).map(function (x) { return x.s; }) };
+  }
+  function joinNames(names) {
+    const list = names.filter(Boolean);
+    if (!list.length) return "";
+    if (list.length === 1) return list[0];
+    if (list.length === 2) return list[0] + " and " + list[1];
+    return list.slice(0, -1).join(", ") + ", and " + list[list.length - 1];
+  }
+
+  async function serverSessions() {
+    if (!Server || typeof Server.RequestAsync !== "function") return [];
+    try {
+      const res = await Server.RequestAsync("GET", "/api/session?limit=100");
+      if (!res || res.ok === false) return [];
+      let payload = res.json;
+      if (payload === undefined && typeof res.text === "string" && res.text) {
+        try {
+          payload = JSON.parse(res.text);
+        } catch (e) {
+          payload = null;
+        }
+      }
+      const data = payload && Array.isArray(payload.data) ? payload.data : Array.isArray(payload) ? payload : [];
+      return data
+        .filter(function (s) {
+          return s && s.id;
+        })
+        .map(function (s) {
+          return {
+            id: String(s.id),
+            title: s.title || "Untitled session",
+            directory: (s.location && s.location.directory) || s.directory || "",
+            busy: false,
+            status: s.outcome === "failed" ? "error" : undefined,
+            agent: s.agent || "",
+            modelId: (s.model && s.model.id) || s.modelId || "",
+            updated: (s.time && s.time.updated) || s.updated || 0,
+            messages: s.messages,
+          };
+        });
+    } catch (e) {
+      return [];
+    }
+  }
+  async function serverMessages(sessionId, limit) {
+    if (!sessionId || !Server || typeof Server.RequestAsync !== "function") return [];
+    try {
+      const enc = encodeURIComponent(String(sessionId));
+      const res = await Server.RequestAsync("GET", "/api/session/" + enc + "/message?limit=" + (limit || 20) + "&order=desc");
+      if (!res || res.ok === false) return [];
+      let payload = res.json;
+      if (payload === undefined && typeof res.text === "string" && res.text) {
+        try {
+          payload = JSON.parse(res.text);
+        } catch (e) {
+          payload = null;
+        }
+      }
+      const data = payload && Array.isArray(payload.data) ? payload.data : Array.isArray(payload) ? payload : [];
+      return data;
+    } catch (e) {
+      return [];
+    }
+  }
+  async function gatherSessionTurns(sessionId) {
+    const tl = timelineTurns(String(sessionId));
+    if (tl.length) return { turns: tl, source: "timeline" };
+    const msgs = await serverMessages(sessionId, 24);
+    const out = [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const msg = msgs[i];
+      if (!msg) continue;
+      if (msg.type === "user") {
+        const text = String(msg.text || "").trim();
+        if (text) out.push({ role: "user", text: text, completed: true, id: msg.id });
+        continue;
+      }
+      if (msg.type === "assistant") {
+        const text = extractMessageText(msg);
+        const parts = Array.isArray(msg.content) ? msg.content : [];
+        const running = parts.some(function (p) {
+          return p && p.type === "tool" && p.state && p.state.status === "running";
+        });
+        out.push({ role: "assistant", text: text, completed: !running, id: msg.id });
+      }
+    }
+    return { turns: out, source: "server" };
+  }
+  async function describeSession(session) {
+    const sid = String(session.id);
+    const title = session.title || "This session";
+    let out = title + " is " + sessionStatusWord(session) + ".";
+    const gathered = await gatherSessionTurns(sid);
+    const turns = gathered.turns || [];
+    const assistantTurns = turns.filter(function (t) {
+      return t && t.role === "assistant" && String(t.text || "").trim();
+    });
+    const last = assistantTurns[assistantTurns.length - 1];
+    if (last) {
+      const gist = guiSummarize(last.text, 190);
+      if (gist) out += " Last update: " + gist;
+      const pr = gProgress(last.text);
+      if (pr) out += pr.kind === "checklist" ? " Latest checklist: " + pr.done + " of " + pr.total + " done." : " The latest update mentions " + pr.percent + " percent complete.";
+    } else if (!turns.length) {
+      out += " I don't see any messages in it yet.";
+    }
+    if (turns.length) {
+      const userCount = turns.filter(function (t) {
+        return t && t.role === "user";
+      }).length;
+      const done = assistantTurns.filter(function (t) {
+        return t.completed !== false;
+      }).length;
+      out += " I can see " + userCount + " request" + (userCount === 1 ? "" : "s") + " and " + done + " repl" + (done === 1 ? "y" : "ies") + " so far.";
+    }
+    return gTruncate(out, 420);
+  }
+  async function latestAssistantText(sessionId) {
+    const sid = String(sessionId || "");
+    if (!sid) return "";
+    if (state.call && state.call.sessionId === sid && state.call.lastAgentText) return state.call.lastAgentText;
+    const tl = timelineTurns(sid);
+    for (let i = tl.length - 1; i >= 0; i--) {
+      const t = tl[i];
+      if (t && t.role === "assistant" && String(t.text || "").trim()) return String(t.text);
+    }
+    const msgs = await serverMessages(sid, 8);
+    for (const msg of msgs) {
+      if (msg && msg.type === "assistant") {
+        const text = extractMessageText(msg);
+        if (text) return text;
+      }
+    }
+    let last = "";
+    state.messages.forEach(function (rec) {
+      if (rec && rec.sessionId === sid) {
+        const t = cachedMessageText(rec);
+        if (t) last = t;
+      }
+    });
+    return last;
+  }
+
+  // ----- utterance classification -----
+  function isSessionQuery(t) {
+    const mentionsSession = /\b(?:session|project|workspace|agent|opencode|open code)\b/.test(t);
+    const statusWord = /\b(?:going on|happening|happened|status|progress|completed|complete|completion|done|finished|finish|update|summary|recap|where are we|how far|how much|doing|busy|working|idle)\b/.test(t);
+    const startsInfo = /^(?:what|how|where|which|who|is|are|was|were|did|does|do|tell me|show me|give me|look at|look into|check(?: on)?|status|progress|update me|summari[sz]e|summary|report)\b/.test(t);
+    const codeRef = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|json|md|css|html|sh|ps1)\b/.test(t) || /\b(?:file|function|class|code|line|bug|error|stack trace)\b/.test(t);
+    if (/^(?:look at|look into|check(?: on)?|tell me about)\b/.test(t) && mentionsSession && !codeRef) return true;
+    if (/^(?:look at|look into|check(?: on)?)\b/.test(t) && /\b(?:session|project)\b/.test(t) && /\b(?:tell me|how|what|progress|status|completed|going on|update|done)\b/.test(t)) return true;
+    if (startsInfo && statusWord && (mentionsSession || /\b(?:this|that|it|there|current|our|you)\b/.test(t))) return true;
+    if (statusWord && /\b(?:this|that|the|our|current)\s+(?:session|project|workspace)\b/.test(t)) return true;
+    return false;
+  }
+  function sessionQueryFrom(t) {
+    let q = " " + String(t || "") + " ";
+    const patterns = [
+      /\b(?:please|kindly)\b/g,
+      /\b(?:can|could|would)\s+you\b/g,
+      /\b(?:i want you to|i'd like you to|go and)\b/g,
+      /\b(?:look|check|have a look)\s+(?:in to|into|in|at|on)\b/g,
+      /\bcheck on\b/g,
+      /\bcheck\b/g,
+      /\b(?:tell|show|give)\s+me\b/g,
+      /\b(?:an?\s+)?update\s+(?:on|about|for)\b/g,
+      /\bupdate me on\b/g,
+      /\bwhat(?:'s| is| are| was| were)\s+(?:going on|happening|happened|up)\b/g,
+      /\bhow\s+much\s+(?:of\s+)?(?:it\s+|the\s+\w+\s+|this\s+\w+\s+)?(?:is\s+)?(?:completed?|complete|done|finished)\b/g,
+      /\bhow(?:'s| is)\s+(?:it\s+)?(?:going|doing|coming along)\b/g,
+      /\bhow\s+(?:is|are)\b/g,
+      /\b(?:status|progress|summary|recap|state|completion)\s+(?:of|on|for)\b/g,
+      /\b(?:summari[sz]e|summary|status|progress|update|recap|report|about)\b/g,
+      /\b(?:that|the|this|current|our|your|my|recent|latest)\b/g,
+      /\b(?:session|project|workspace|conversation|chat|task)\b/g,
+      /\b(?:in|on|of|for|with|there|here|and|then|also|now|doing|busy|working|idle|completed?|done|finished|tell|me|how|what|where|much)\b/g,
+    ];
+    for (const re of patterns) q = q.replace(re, " ");
+    return q.replace(/[^a-z0-9._\-\s]/g, " ").replace(/\s+/g, " ").trim();
+  }
+  function classifyUtterance(raw) {
+    const original = String(raw == null ? "" : raw).trim();
+    const t = normalizeUtterance(original);
+    if (!t) return { type: "greet" };
+    if (/^(?:stop|stop listening|hang up|end(?: the)? call|quit|goodbye|bye|that's all|thats all|that's it|thats it|go to sleep|sleep)$/.test(t)) return { type: "end" };
+    if (/^(?:cancel|cancel that|cancel it|abort)$/.test(t)) return { type: "no-cancel" };
+    if (/^(?:help|what can you do|how do (?:i|you) (?:use you|work)|who are you|what are you)$/.test(t)) return { type: "help" };
+    if (/^(?:what|which) model(?: are you using| is this| is (?:this|the) session using)?$/.test(t) || t === "what are you running on") return { type: "model" };
+    if (/^(?:switch|next|change)(?: the| my)? voice$/.test(t) || t === "next voice") return { type: "voice-next" };
+    let mm = t.match(/^(?:switch to |use |go |set (?:the )?(?:reply )?mode to |change (?:the )?(?:reply )?mode to )?(auto|automatic|manual)(?: mode| replies)?$/);
+    if (mm) return { type: "set-mode", mode: /manual/.test(mm[1]) ? "manual" : "auto" };
+    if (/^(?:read (?:it|that|this|the (?:full |whole )?(?:reply|answer|response)|the last (?:reply|answer|response))|read (?:it|that) again|repeat (?:it|that|the (?:last )?(?:reply|answer))|tell me (?:the )?details|give me (?:the )?details|full reply|full details|more details|the whole (?:reply|answer)|what did (?:it|the agent) say)$/.test(t)) return { type: "details" };
+    let m = t.match(/^(?:what|tell me what) (?:did |does )?(?:the agent|it|the model|the assistant) (?:say|said) about (.+)$/);
+    if (m) return { type: "details", query: m[1] };
+    if (/^(?:what is the agent doing|what's the agent doing|whats the agent doing|is the agent (?:done|finished|still working|busy)|is it (?:done|finished|still working)|what are you (?:working on|doing)|how's the agent doing)$/.test(t)) return { type: "session", query: "" };
+    if (isSessionQuery(t)) return { type: "session", query: sessionQueryFrom(t) };
+    if (/^(?:status|progress|update|summary|summarize|recap|what's going on|whats going on|what is going on|what's happening|whats happening|what happened|where are we|how's it going|how is it going|how much is (?:it |this |that )?(?:done|completed|complete)|how much (?:is )?(?:done|completed))$/.test(t)) return { type: "session", query: "" };
+    const tellRe = /^(?:tell|ask|have|make)\s+(?:the\s+)?(?:agent|opencode|open code)\s+(?:to\s+)?(.+)$/i;
+    const goalRe = /^(?:please\s+)?(?:set\s+(?:a\s+|the\s+)?goal(?:\s+(?:to|for|of))?|make\s+it\s+(?:a\s+)?goal\s+to|goal\s*[:,]?|set\s+(?:a\s+)?target\s+to)\s+(.+)$/i;
+    const stripped = stripWake(original);
+    m = t.match(tellRe);
+    if (m) {
+      const mo = stripped.match(tellRe);
+      return { type: "agent", instruction: cleanInstruction(mo ? mo[1] : m[1]) || cleanInstruction(original), goal: false };
+    }
+    m = t.match(goalRe);
+    if (m) {
+      const mo = stripped.match(goalRe);
+      return { type: "agent", instruction: cleanInstruction(mo ? mo[1] : m[1]), goal: true };
+    }
+    return { type: "agent", instruction: cleanInstruction(stripped) || original, goal: false };
+  }
+  function helpText() {
+    return "I'm Lazy. Ask me things like: look into the AnyOS project and tell me how much is done; read the full reply; or give the agent an instruction such as add reconnect tests and run them. I write the prompt, queue it without interrupting the agent, and summarize when it's done. Say Lazy, stop to hang up.";
+  }
+
+  function composeAgentPrompt(instruction, opts) {
+    const goal = !!(opts && opts.goal);
+    let clean = cleanInstruction(instruction) || "Continue";
+    if (goal) clean = clean.replace(/^(?:please\s+)?(?:set\s+(?:a\s+|the\s+)?goal(?:\s+(?:to|for|of))?|make\s+it\s+(?:a\s+)?goal\s+to|goal\s*[:,]?)\s+/i, "").trim() || clean;
+    const title = gTitle(clean);
+    const lines = [
+      "Lazy voice " + (goal ? "goal" : "request") + " — " + title,
+      "",
+      goal ? "Goal: " + clean : "Request: " + clean,
+      "",
+      goal
+        ? "Treat this as the goal for the work. Plan it, carry it out end to end in this session, and verify the result."
+        : "Carry this out in this session. If it is a larger piece of work, break it into steps and complete as much as you can. Verify what you change.",
+      "",
+      "Reply to the user normally, then finish your final reply with one plain-text line exactly like this (no markdown, 1 to 2 short sentences, at most 35 words):",
+      "Summary for Lazy: <what you did and the result>",
+    ];
+    return { title: title, text: lines.join("\n") };
+  }
+
+  async function sendQueuedPrompt(sessionId, promptText) {
+    if (!sessionId) return { ok: false, error: "No session is open." };
+    if (!Server || typeof Server.RequestAsync !== "function") return { ok: false, error: "OpenCode's server API isn't available here." };
+    const enc = encodeURIComponent(String(sessionId));
+    const paths = ["/api/session/" + enc + "/prompt", "/session/" + enc + "/prompt"];
+    let lastErr = "The agent didn't accept the prompt.";
+    for (let i = 0; i < paths.length; i++) {
+      try {
+        const res = await Server.RequestAsync("POST", paths[i], { text: promptText, delivery: "queue" });
+        if (res && res.ok === true) return { ok: true };
+        if (res && (res.status === 404 || res.status === 405) && i === 0) continue;
+        lastErr = (res && (res.error || (res.text && String(res.text).slice(0, 140)))) || "HTTP " + (res && res.status ? res.status : "?");
+        break;
+      } catch (e) {
+        lastErr = String((e && e.message) || e);
+      }
+    }
+    return { ok: false, error: lastErr };
+  }
+
+  async function fulfillUtterance(cls, rawText, ctx0) {
+    const c = cls || { type: "agent", instruction: String(rawText || "") };
+    const ctx = ctx0 || {};
+    const sid = ctx.sessionId || routedSessionId();
+    if (c.type === "greet") return { speech: "Yes? I'm listening.", kind: "local" };
+    if (c.type === "help") return { speech: helpText(), kind: "local" };
+    if (c.type === "no-cancel") return { speech: "I never interrupt or cancel the agent's work. You can ask me for status, queue another instruction, or say hang up.", kind: "local" };
+    if (c.type === "model") {
+      const s = sessionById(sid);
+      let m = s && (s.modelId || s.model);
+      if (m && typeof m === "object") m = m.name || m.modelId || "";
+      if (!m) m = modelName();
+      const agent = s && s.agent ? " with the " + s.agent + " agent" : "";
+      return { speech: "This session is using " + (m || "the current model") + agent + ".", kind: "local" };
+    }
+    if (c.type === "voice-next") {
+      await cycleVoiceFor(sid);
+      return { speech: "Voice for this session is now " + voiceLabelFor(sid) + ".", kind: "local" };
+    }
+    if (c.type === "set-mode") {
+      const r = await postConfig({ speakMode: c.mode === "manual" ? "manual" : "auto" });
+      if (!r.ok) return { speech: "I couldn't change the reply mode: " + (r.error || "the daemon isn't reachable") + ".", kind: "local" };
+      return { speech: c.mode === "manual" ? "Reply mode is manual. Finished replies get a Play button; calls still speak." : "Reply mode is automatic. Finished replies are summarized aloud.", kind: "local" };
+    }
+    if (c.type === "details") {
+      const full = await latestAssistantText(sid);
+      if (!full) return { speech: "I don't have a reply from the agent yet.", kind: "local" };
+      const spoken = gFullForSpeech(full);
+      if (!c.query) return { speech: spoken || "I don't have a reply from the agent yet.", kind: "local" };
+      const q = String(c.query).replace(/[^a-z0-9\s]/gi, " ").trim();
+      const toks = q.toLowerCase().split(/\s+/).filter(function (w) { return w.length > 2; });
+      const sentences = spoken.split(/(?<=[.!?])\s+/);
+      const hits = sentences.filter(function (s) {
+        const low = s.toLowerCase();
+        return toks.some(function (tok) { return low.indexOf(tok) >= 0; });
+      });
+      if (hits.length) return { speech: "The agent said: " + gTruncate(hits.slice(0, 2).join(" "), 380), kind: "local" };
+      return { speech: "I couldn't find " + q + " in the last reply. Say read the full reply to hear all of it.", kind: "local" };
+    }
+    if (c.type === "session") {
+      let match = findSessionForQuery(c.query || "");
+      if (c.query) {
+        // App session lists can be paginated; check the server's full list too and keep the best match.
+        const extra = await serverSessions();
+        if (extra.length) {
+          const merged = findSessionForQuery(c.query, extra);
+          if (merged.session && (!match.session || sessionScore(c.query, merged.session) > sessionScore(c.query, match.session))) match = merged;
+        }
+      }
+      if (!match.session) {
+        const names = match.others.map(function (s) { return s.title || s.id; }).filter(Boolean);
+        if (names.length) return { speech: "I couldn't find a session matching " + (match.query || "that") + ". Recent sessions are " + joinNames(names) + ".", kind: "local" };
+        return { speech: "I couldn't find a session matching " + (match.query || "that") + ", and no sessions are loaded here.", kind: "local" };
+      }
+      const desc = await describeSession(match.session);
+      return { speech: desc, kind: "local", sessionId: String(match.session.id) };
+    }
+    if (c.type === "end") return { speech: "Okay.", kind: "end" };
+    // Default: write a proper prompt for the agent and queue it. Never steer or interrupt.
+    const prompt = composeAgentPrompt(c.instruction, { goal: !!c.goal });
+    const sent = await sendQueuedPrompt(sid, prompt.text);
+    if (!sent.ok) return { speech: "I couldn't send that to the agent: " + sent.error, kind: "local", failed: true };
+    return { speech: (c.goal ? "Goal queued for the agent. " : "Queued for the agent. ") + "I'll summarize when it's done.", kind: "agent", title: prompt.title, promptText: prompt.text };
+  }
+
+  // ---------- call state machine (Lazy mode: always listening, never interrupts the agent) ----------
   function newCall(sessionId, directory) {
     return {
       sessionId: sessionId || null,
       directory: directory || "",
-      phase: "listening", // listening | sending | thinking | speaking
+      phase: "listening", // listening | handling | speaking
       startedAt: now(),
       phaseAt: now(),
       lastTextAt: now(),
@@ -645,19 +1297,21 @@ export default plugin.defineWindow((ctx) => {
       lastSeenText: "",
       draftText: "",
       heard: false,
-      turnActive: false,
-      gotText: false,
-      sentAt: 0,
-      executionDoneAt: 0,
-      fallbackTried: false,
-      fallbackAt: 0,
-      sendAttempts: 0,
+      pendingText: "",
+      dictationOn: false,
+      agentBusy: false,
       lastUserText: "",
       lastReply: "",
+      lastAgentText: "",
+      lastQueued: "",
+      speechKind: "lazy",
+      speechSeen: false,
+      speechAt: 0,
+      speechDoneAt: 0,
     };
   }
 
-  function setPhase(call, phase) {
+  function setCallPhase(call, phase) {
     call.phase = phase;
     call.phaseAt = now();
     refresh();
@@ -669,15 +1323,40 @@ export default plugin.defineWindow((ctx) => {
     call.lastTextAt = now();
     call.baseText = safeText();
     call.lastSeenText = call.baseText;
-    call.draftText = call.baseText;
+    call.draftText = "";
     call.heard = false;
-    call.turnActive = false;
-    call.gotText = false;
-    call.fallbackTried = false;
-    call.fallbackAt = 0;
-    call.sendAttempts = 0;
-    call.executionDoneAt = 0;
+    call.speechSeen = false;
+    call.speechDoneAt = 0;
     refresh();
+  }
+
+  function pauseDictation(call) {
+    if (!call || !call.dictationOn) return;
+    try {
+      Commands.Run("prompt.dictate"); // stop dictation; words land in the draft and are never auto-sent
+    } catch (e) {}
+    call.dictationOn = false;
+  }
+  function resumeDictation(call) {
+    if (!call) return false;
+    if (call.dictationOn) return true;
+    let ok = false;
+    try {
+      ok = Commands.Run("prompt.dictate");
+    } catch (e) {}
+    if (!ok) return false;
+    call.dictationOn = true;
+    return true;
+  }
+
+  function syncDraft(call, raw) {
+    const r = String(raw == null ? "" : raw);
+    if (r === call.lastSeenText) return false;
+    call.lastSeenText = r;
+    call.draftText = extractDictated(r, call.baseText);
+    call.lastTextAt = now();
+    if (call.draftText.trim()) call.heard = true;
+    return true;
   }
 
   async function startCall(props) {
@@ -690,9 +1369,10 @@ export default plugin.defineWindow((ctx) => {
       } catch (e) {}
     }
     const directory = props && props.directory ? String(props.directory) : "";
-    // Only stop this session's speech — other sessions keep playing undisturbed.
-    if (sessionId && speechFor(sessionId).any && (speechFor(sessionId).speakingHere || speechFor(sessionId).queuedHere)) {
-      await stopSpeakingFor(sessionId, true);
+    // Only stop this session's own speech — other sessions keep playing undisturbed.
+    if (sessionId) {
+      const sp = speechFor(sessionId);
+      if (sp.speakingHere || sp.queuedHere) await stopSpeakingFor(sessionId, true);
     }
     const ok = Commands.Run("prompt.dictate");
     if (!ok) {
@@ -700,126 +1380,108 @@ export default plugin.defineWindow((ctx) => {
       return;
     }
     state.call = newCall(sessionId, directory);
+    state.call.dictationOn = true;
+    state.call.agentBusy = sessionBusy(sessionId);
     armListening(state.call);
     await setCallState(sessionId, true);
     await refreshHealth();
     refresh();
-    say("Lazy is listening", "Speak naturally — pause and Lazy sends it. Say “Lazy, stop” or click End to hang up.");
+    say("Lazy is listening", "Ask about a session or give the agent an instruction — it's queued, never interrupted. Say “Lazy, stop” to hang up.");
     announce("Lazy is listening.");
   }
 
   async function endCall(reason, quiet) {
     const call = state.call;
     if (!call) return;
-    const wasPhase = call.phase;
-    const turnActive = call.turnActive;
-    const sid = call.sessionId;
     state.call = null;
     refresh();
-    // If Hex dictation is listening, stop it (built-in toggle: finishes without sending).
-    // During "sending" the built-in submit already finishes dictation, so don't toggle it again.
-    if (wasPhase === "listening") {
+    // Stop the built-in dictation if this call turned it on.
+    if (call.dictationOn) {
       try {
         Commands.Run("prompt.dictate");
       } catch (e) {}
+      call.dictationOn = false;
     }
-    // Stop Lazy speech for this session only (never other sessions' audio).
+    // Restore the composer to the user's own draft (voice words are never left behind).
+    if ((call.phase === "listening" || call.phase === "handling") && safeText() !== call.baseText) setComposerText(call.baseText);
+    // Stop only this session's Lazy speech. Never call prompt.stop: the agent keeps working.
     try {
-      await callDaemon("/stop", "POST", sid ? { sessionID: sid, reason: "call-ended" } : { reason: "call-ended" });
+      await callDaemon("/stop", "POST", call.sessionId ? { sessionID: call.sessionId, reason: "call-ended" } : { reason: "call-ended" });
     } catch (e) {}
-    if (sid) {
+    if (call.sessionId) {
       try {
-        await callDaemon("/call", "POST", { sessionID: sid, active: false });
-      } catch (e) {}
-    }
-    // If OpenCode is still working on this turn, interrupt it.
-    if (turnActive && wasPhase !== "sending") {
-      try {
-        Commands.Run("prompt.stop");
+        await callDaemon("/call", "POST", { sessionID: call.sessionId, active: false });
       } catch (e) {}
     }
     state.healthSig = "";
     await refreshHealth();
     if (!quiet) {
-      if (reason === "switched-session") say("Call ended", "You switched sessions, so Lazy hung up. The transcript stays in the first session.");
+      if (reason === "switched-session") say("Call ended", "You switched sessions, so Lazy hung up. The transcript stays in the first session and the agent keeps working.");
       else if (reason === "no-speech") say("Call ended", "Nothing was heard for a while, so Lazy hung up.");
-      else if (reason === "voice-stop") say("Call ended", "Lazy stopped because you asked.");
-      else say("Call ended", "Transcript and replies stay in the session.");
+      else if (reason === "voice-stop") say("Call ended", "Lazy stopped because you asked. The agent keeps working.");
+      else say("Call ended", "The agent keeps working — Lazy only stopped listening.");
     }
     announce("Call ended.");
     refresh();
   }
 
-  async function sendNow(source) {
-    const call = state.call;
-    if (!call || call.phase !== "listening") return;
-    const text = safeText();
-    if (!text.trim()) {
-      say("Nothing to send yet", source === "silence" ? "Hex is still listening." : "Say something first — Hex is still listening.");
-      return;
-    }
-    if (voiceIntent(text) === "end") {
-      await endCall("voice-stop");
-      setComposerText("");
-      refresh();
-      return;
-    }
-    call.turnActive = true;
-    call.fallbackTried = false;
-    call.fallbackAt = 0;
-    call.sendAttempts = 1;
-    call.lastUserText = text.trim();
-    call.lastReply = "";
-    setPhase(call, "sending");
-    // OpenCode's submit path is dictation-aware: while dictation listens, `prompt.submit`
-    // finishes the transcript and sends it together (the same as pressing Enter).
-    let ok = false;
-    try {
-      ok = Commands.Run("prompt.submit");
-    } catch (e) {}
-    if (!ok && call.sendAttempts <= 1) {
-      call.sendAttempts = 2;
-      try {
-        Commands.Run("prompt.dictate"); // stop dictation; words land in the draft
-        call.fallbackTried = true;
-        call.fallbackAt = now();
-      } catch (e) {}
-    }
-  }
-
-  async function interruptAndTalk() {
-    const call = state.call;
-    if (!call || (call.phase !== "thinking" && call.phase !== "speaking")) return;
-    try {
-      await callDaemon("/stop", "POST", call.sessionId ? { sessionID: call.sessionId, reason: "barge-in" } : { reason: "barge-in" });
-    } catch (e) {}
-    if (call.turnActive) {
-      try {
-        Commands.Run("prompt.stop");
-      } catch (e) {}
-    }
-    call.turnActive = false;
-    call.executionDoneAt = now();
+  async function speakForCall(call, text, kind) {
+    call.speechKind = kind || "lazy";
+    call.speechSeen = false;
+    call.speechAt = now();
+    call.speechDoneAt = 0;
+    setCallPhase(call, "speaking");
+    if (!text || !state.health) return false;
+    const r = await callDaemon("/speak", "POST", {
+      text: text,
+      sessionID: call.sessionId,
+      source: kind === "summary" ? "agent-summary" : "assistant",
+      mode: "session",
+      force: true,
+    });
+    if (!r.ok) return false;
     state.healthSig = "";
     await refreshHealth();
-    await task.wait(0.12);
-    const ok = Commands.Run("prompt.dictate");
-    if (!ok) {
-      warn("Couldn't restart dictation", "OpenCode's built-in Hex dictation didn't start.");
-      await endCall("dictate-failed", true);
-      return;
+    const sp = speechFor(call.sessionId);
+    if (sp.speakingHere || sp.queuedHere) {
+      call.speechSeen = true;
+      refresh();
     }
-    armListening(call);
-    say("Go ahead", "Lazy stopped — say what you want next.");
-    announce("Lazy is listening.");
+    return call.speechSeen;
   }
 
-  function autoListen() {
-    const call = state.call;
-    if (!call) return;
-    const ok = Commands.Run("prompt.dictate");
-    if (!ok) {
-      warn("Dictation stopped", "OpenCode's Hex dictation didn't restart, so the call ended.");
+  function pauseListeningForAgent(call, kind) {
+    if (!call || call.phase !== "listening") return false;
+    const stashed = extractDictated(safeText(), call.baseText).trim();
+    if (stashed) {
+      call.pendingText = stashed;
+      setComposerText(call.baseText);
+      call.lastSeenText = call.baseText;
+      call.draftText = "";
+      call.heard = false;
+    }
+    pauseDictation(call);
+    call.speechKind = kind || "summary";
+    call.speechSeen = false;
+    call.speechAt = now();
+    call.speechDoneAt = 0;
+    setCallPhase(call, "speaking");
+    return true;
+  }
+
+  function resumeListening(call) {
+    if (state.call !== call || call.phase === "listening" || call.phase === "handling") return;
+    if (call.pendingText) {
+      const p = call.pendingText;
+      call.pendingText = "";
+      call.phase = "listening";
+      task.spawn(function () {
+        return finishUtterance("pending", p);
+      });
+      return;
+    }
+    if (!resumeDictation(call)) {
+      warn("Dictation stopped", "OpenCode's Hex dictation didn't restart, so the call ended. The agent keeps working.");
       state.call = null;
       task.spawn(function () {
         return setCallState(call.sessionId, false);
@@ -830,32 +1492,86 @@ export default plugin.defineWindow((ctx) => {
     armListening(call);
   }
 
+  async function finishUtterance(source, overrideText) {
+    const call = state.call;
+    if (!call || call.phase !== "listening") return;
+    const hasOverride = typeof overrideText === "string";
+    let transcript = (hasOverride ? overrideText : extractDictated(safeText(), call.baseText)).trim();
+    if (!hasOverride && !transcript) {
+      say("Nothing heard yet", "Lazy didn't catch any words — still listening.");
+      return;
+    }
+    call.phase = "handling";
+    call.phaseAt = now();
+    refresh();
+    if (!hasOverride) {
+      // Stop Hex dictation so the final words land, then capture them before clearing.
+      pauseDictation(call);
+      await task.wait(DICTATION_STOP_MS / 1000);
+      const finalText = extractDictated(safeText(), call.baseText).trim();
+      if (finalText) transcript = finalText;
+    }
+    setComposerText(call.baseText);
+    call.lastSeenText = call.baseText;
+    call.draftText = "";
+    call.heard = false;
+    call.pendingText = "";
+    if (!transcript) {
+      say("Nothing heard yet", "Lazy didn't catch any words.");
+      resumeListening(call);
+      return;
+    }
+    call.lastUserText = transcript;
+    call.lastReply = "";
+    call.lastQueued = "";
+    refresh();
+    const cls = classifyUtterance(transcript);
+    if (cls.type === "end") {
+      await endCall("voice-stop");
+      return;
+    }
+    if (cls.type === "session" && cls.query) {
+      const match = findSessionForQuery(cls.query);
+      if (match.session) call.lastSessionId = String(match.session.id);
+    }
+    const res = await fulfillUtterance(cls, transcript, { sessionId: call.sessionId, source: "voice" });
+    pushLog("user", transcript);
+    pushLog("lazy", res.speech);
+    if (state.call !== call) return;
+    call.lastReply = res.speech;
+    if (res.kind === "agent") {
+      call.lastQueued = res.title || "";
+      call.agentBusy = true;
+    }
+    refresh();
+    const spoke = await speakForCall(call, res.speech, "lazy");
+    if (!spoke) {
+      await task.wait(0.2);
+      if (state.call === call && call.phase === "speaking" && !call.speechSeen) resumeListening(call);
+    }
+  }
+
+  async function interruptSpeaking() {
+    const call = state.call;
+    if (!call || call.phase !== "speaking") return;
+    // Stop only Lazy's own speech; the agent is never interrupted.
+    try {
+      await callDaemon("/stop", "POST", call.sessionId ? { sessionID: call.sessionId, reason: "barge-in" } : { reason: "barge-in" });
+    } catch (e) {}
+    state.healthSig = "";
+    await refreshHealth();
+    call.speechSeen = false;
+    call.speechDoneAt = 0;
+    resumeListening(call);
+    say("Go ahead", "Lazy stopped — the agent keeps working.");
+    announce("Lazy is listening.");
+  }
+
   // ---------- host signals ----------
   function onTextChanged(text) {
     const call = state.call;
     if (!call || call.phase !== "listening") return;
-    const t = String(text == null ? "" : text);
-    call.lastSeenText = t;
-    call.draftText = t;
-    call.lastTextAt = now();
-    if (t !== call.baseText) call.heard = true;
-    refresh();
-  }
-
-  function onSubmitted(ev) {
-    const call = state.call;
-    if (!call) return;
-    const evSid = ev && (ev.sessionId || ev.sessionID) ? String(ev.sessionId || ev.sessionID) : null;
-    if (evSid && call.sessionId && evSid !== call.sessionId) return; // another session's prompt
-    if (call.phase === "listening" || call.phase === "sending") {
-      call.turnActive = true;
-      call.gotText = false;
-      call.sentAt = now();
-      call.executionDoneAt = 0;
-      call.fallbackTried = false;
-      if (!call.lastUserText) call.lastUserText = call.draftText.trim();
-      setPhase(call, "thinking");
-    }
+    if (syncDraft(call, text)) refresh();
   }
 
   function onServerEvent(ev) {
@@ -863,7 +1579,7 @@ export default plugin.defineWindow((ctx) => {
     const data = ev.data || {};
     const type = String(ev.type || "");
     const sid = data.sessionID || data.sessionId || null;
-    // Cache every finished assistant text part for Play / Replay buttons (all sessions).
+    // Cache every finished assistant text part for Play buttons and Lazy's summaries.
     if (type === "session.text.ended" && sid && data.assistantMessageID && typeof data.text === "string") {
       if (rememberMessageText(String(sid), String(data.assistantMessageID), data.text, data.ordinal ?? 0)) refresh();
     }
@@ -871,38 +1587,34 @@ export default plugin.defineWindow((ctx) => {
     if (!call) return;
     if (call.sessionId && sid && String(sid) !== call.sessionId) return;
     if (type === "session.execution.started") {
-      if (call.phase === "thinking" || call.phase === "speaking") {
-        call.turnActive = true;
-        refresh();
-      }
+      call.agentBusy = true;
+      refresh();
       return;
     }
-    if (type === "session.text.delta" || type === "session.text.ended") {
-      if (type === "session.text.ended" && typeof data.text === "string" && data.text.trim()) {
+    if (type === "session.text.delta") {
+      if (call.phase === "listening" && call.draftText.trim()) refresh();
+      return;
+    }
+    if (type === "session.text.ended") {
+      if (typeof data.text === "string" && data.text.trim()) {
         const part = data.text.trim();
-        call.lastReply = call.lastReply && call.lastReply.indexOf(part) < 0 ? call.lastReply + "\n" + part : part;
-      }
-      if (call.phase === "thinking" || call.phase === "speaking") {
-        call.gotText = true;
-        if (call.phase === "thinking") setPhase(call, "speaking");
-        else refresh();
+        call.lastAgentText = call.lastAgentText && call.lastAgentText.indexOf(part) < 0 ? call.lastAgentText + "\n\n" + part : part;
+        call.lastReply = call.lastAgentText;
+        refresh();
       }
       return;
     }
     if (type === "session.execution.succeeded" || type === "session.execution.failed") {
-      if (call.phase === "thinking" || call.phase === "speaking" || call.phase === "sending") {
-        call.turnActive = false;
-        call.executionDoneAt = now();
-        refresh();
-      }
+      call.agentBusy = false;
+      // The server half is about to speak one short summary. Pause listening first so the
+      // microphone never transcribes Lazy's own voice.
+      if (call.phase === "listening") pauseListeningForAgent(call, "summary");
+      else refresh();
       return;
     }
     if (type === "session.execution.interrupted") {
-      if (call.phase === "thinking" || call.phase === "speaking" || call.phase === "sending") {
-        call.turnActive = false;
-        call.executionDoneAt = now();
-        refresh();
-      }
+      call.agentBusy = false;
+      refresh();
     }
   }
 
@@ -924,19 +1636,21 @@ export default plugin.defineWindow((ctx) => {
       } catch (e) {}
     }
 
-    const sp = speechFor(call.sessionId);
-
     if (call.phase === "listening") {
-      // Poll is also a backup for TextChanged (and updates heard when Hex streams words).
-      const text = safeText();
-      if (text !== call.lastSeenText) {
-        call.lastSeenText = text;
-        call.draftText = text;
-        call.lastTextAt = t;
+      // Something is speaking in this session (for example the agent's summary): pause first.
+      const sp0 = speechFor(call.sessionId);
+      if (sp0.speakingHere || sp0.queuedHere) {
+        pauseListeningForAgent(call, "summary");
+        call.speechSeen = true;
+        call.speechAt = t;
+        call.speechDoneAt = 0;
+        return;
       }
-      if (text !== call.baseText) call.heard = true;
-      if (call.heard && text.trim().length > 0 && t - call.phaseAt >= MIN_LISTEN_MS && t - call.lastTextAt >= SILENCE_MS) {
-        await sendNow("silence");
+      // Poll is also a backup for TextChanged while Hex streams words into the composer.
+      const text = safeText();
+      if (syncDraft(call, text) && call.draftText.trim()) refresh();
+      if (call.heard && call.draftText.trim().length > 0 && t - call.phaseAt >= MIN_LISTEN_MS && t - call.lastTextAt >= SILENCE_MS) {
+        await finishUtterance("silence");
         return;
       }
       if (!call.heard && t - call.phaseAt >= IDLE_SILENCE_END_MS) {
@@ -946,60 +1660,154 @@ export default plugin.defineWindow((ctx) => {
       return;
     }
 
-    if (call.phase === "sending") {
-      const waited = t - call.phaseAt;
-      if (waited >= SEND_FALLBACK_MS) {
-        const text = safeText();
-        if (!text.trim()) {
-          // The composer cleared without a Submitted signal: treat the prompt as sent.
-          call.turnActive = true;
-          call.sentAt = t;
-          call.executionDoneAt = 0;
-          setPhase(call, "thinking");
-          return;
-        }
-        if (call.sendAttempts >= 5) {
-          warn("Couldn't send the prompt", "OpenCode didn't accept the submit. Click End and try again.");
-          await endCall("send-failed", true);
-          return;
-        }
-        if (!call.fallbackTried) {
-          call.fallbackTried = true;
-          call.fallbackAt = t;
-          call.sendAttempts += 1;
-          try {
-            Commands.Run("prompt.dictate"); // stop dictation so the words land in the draft
-          } catch (e) {}
-        } else if (t - call.fallbackAt >= 650) {
-          call.fallbackAt = t;
-          call.sendAttempts += 1;
-          try {
-            Commands.Run("prompt.submit");
-          } catch (e) {}
-        }
-      }
-      return;
-    }
+    if (call.phase === "handling") return;
 
-    // thinking | speaking
+    // speaking: wait until this session's speech queue is empty, then listen again.
+    const sp = speechFor(call.sessionId);
     if (sp.speakingHere || sp.queuedHere) {
-      if (call.phase === "thinking") {
-        setPhase(call, "speaking");
-        return;
-      }
-      // Still speaking: wait until this session's queue drains.
+      call.speechSeen = true;
+      call.speechDoneAt = 0;
       return;
     }
-    if (call.turnActive) return; // OpenCode still working / more text parts may come
-    if (!call.executionDoneAt) {
-      // Defensive: no execution event arrived, but the reply finished and audio is idle.
-      if (call.gotText && t - call.sentAt > 2500) call.executionDoneAt = t;
-      else return;
+    if (call.speechSeen) {
+      if (!call.speechDoneAt) call.speechDoneAt = t;
+      if (t - call.speechDoneAt < SPEECH_GRACE_MS) return;
+    } else if (t - call.speechAt < SPEECH_WAIT_MS) {
+      return;
     }
-    const doneFor = t - call.executionDoneAt;
-    if (doneFor >= GRACE_AFTER_EXECUTION_MS && !sp.speakingHere && !sp.queuedHere) {
-      autoListen();
+    resumeListening(call);
+  }
+
+  // ---------- slash commands: /lazy, /look, /brief (always answer the user) ----------
+  async function speakResponseForCurrentContext(sessionId, text) {
+    if (!text) return false;
+    const call = state.call;
+    if (call && call.sessionId === String(sessionId || "") && (call.phase === "listening" || call.phase === "handling")) {
+      pauseDictation(call);
+      return await speakForCall(call, text, "lazy");
     }
+    if (!state.health || state.health.enabled === false) return false;
+    const r = await callDaemon("/speak", "POST", {
+      text: text,
+      sessionID: sessionId || null,
+      source: "assistant",
+      mode: sessionId ? "session" : "queue",
+      force: true,
+    });
+    if (r.ok) {
+      state.healthSig = "";
+      await refreshHealth();
+      return true;
+    }
+    return false;
+  }
+
+  async function respondToUser(sessionId, userText, replyText, opts) {
+    const reply = String(replyText || "").trim();
+    if (userText) pushLog("user", userText);
+    if (reply) pushLog("lazy", reply);
+    if (reply) say("Lazy", trimText(reply, 230));
+    try {
+      if (typeof App.Announce === "function") App.Announce(trimText(reply, 180), "polite");
+    } catch (e) {}
+    let spoke = false;
+    if (reply && (!opts || opts.speak !== false)) spoke = await speakResponseForCurrentContext(sessionId, reply);
+    refresh();
+    return { ok: true, reply: reply, spoke: spoke };
+  }
+
+  async function buildStatusText(sessionId) {
+    const h = state.health;
+    const s = sessionById(sessionId);
+    let out = "";
+    if (h) out += "Voice " + (h.enabled === false ? "off" : "on") + ", reply mode " + modeGlobal() + ". ";
+    else out += "The voice daemon is offline. ";
+    if (s) out += (s.title || "This session") + " is " + sessionStatusWord(s) + ". ";
+    else if (sessionId) out += "This session is " + (sessionBusy(sessionId) ? "still working" : "idle") + ". ";
+    if (h) out += "Session voice: " + voiceLabelFor(sessionId) + ".";
+    return out.trim();
+  }
+
+  async function slashLook(query, sid, displayText) {
+    const q = String(query || "").trim();
+    const res = await fulfillUtterance({ type: "session", query: q }, q, { sessionId: sid, source: "slash" });
+    return await respondToUser(sid, displayText || ("/look" + (q ? " " + q : "")), res.speech);
+  }
+
+  async function slashBrief(text, sid, displayText, opts) {
+    const instruction = String(text || "").trim();
+    if (!instruction) return await respondToUser(sid, displayText || "/brief", "Give me a goal or a task after /brief, for example: /brief set a goal to add reconnect tests and run the suite.");
+    const res = await fulfillUtterance({ type: "agent", instruction: instruction, goal: !(opts && opts.goal === false) }, instruction, { sessionId: sid, source: "slash" });
+    return await respondToUser(sid, displayText || ("/brief " + instruction), res.speech);
+  }
+
+  async function runNaturalRequest(text, sid, displayText) {
+    const clean = String(text || "").trim();
+    if (!clean) return await respondToUser(sid, displayText || "", helpText(), { speak: false });
+    const cls = classifyUtterance(clean);
+    if (cls.type === "end") {
+      if (state.call) {
+        await endCall("voice-stop");
+        return await respondToUser(sid, displayText || clean, "Okay — hanging up.", { speak: false });
+      }
+      return await respondToUser(sid, displayText || clean, "Nothing to hang up. I'm here if you need me.", { speak: false });
+    }
+    const res = await fulfillUtterance(cls, clean, { sessionId: sid, source: "slash" });
+    return await respondToUser(sid, displayText || clean, res.speech);
+  }
+
+  async function slashLazy(input, sid) {
+    const raw = String(input == null ? "" : input).trim();
+    if (!raw) return await respondToUser(sid, "/lazy", helpText());
+    const m = raw.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+    const cmd = (m ? m[1] : "").toLowerCase();
+    const rest = (m && m[2] ? m[2] : "").trim();
+    const display = "/lazy " + raw;
+    if (cmd === "help") return await respondToUser(sid, display, helpText());
+    if (cmd === "on" || cmd === "off" || cmd === "toggle") {
+      let enable = cmd === "on";
+      if (cmd === "toggle") enable = !(state.health && state.health.enabled !== false);
+      const r = await postConfig({ enabled: enable });
+      return await respondToUser(sid, display, r.ok ? (enable ? "Voice on. Automatic replies are read aloud according to the reply mode." : "Voice off. Automatic replies stay silent; calls and Play buttons still speak.") : "I couldn't change voice: " + (r.error || "the daemon isn't reachable") + ".");
+    }
+    if (cmd === "auto" || cmd === "manual") return await slashMode(cmd, sid, display);
+    if (cmd === "mode") {
+      if (!rest) return await respondToUser(sid, display, "Reply mode is " + modeGlobal() + ".");
+      const want = rest.toLowerCase();
+      if (want !== "auto" && want !== "manual") return await respondToUser(sid, display, "Use /lazy mode auto or /lazy mode manual.");
+      return await slashMode(want, sid, display);
+    }
+    if (cmd === "status") return await respondToUser(sid, display, await buildStatusText(sid));
+    if (cmd === "stop") {
+      await stopSpeakingFor(state.call ? state.call.sessionId : null, true);
+      return await respondToUser(sid, display, "Stopped speaking.", { speak: false });
+    }
+    if (cmd === "look") return await slashLook(rest, sid, display);
+    if (cmd === "goal" || cmd === "do" || cmd === "brief" || cmd === "task" || cmd === "queue") return await slashBrief(rest, sid, display, { goal: cmd === "goal" || /^goal\b/i.test(rest) });
+    if (cmd === "voice") {
+      if (!rest) return await respondToUser(sid, display, "Voice for this session is " + voiceLabelFor(sid) + ". Say switch voice, or type /lazy voice next.", { speak: false });
+      if (/^(?:next|cycle)$/i.test(rest)) {
+        await cycleVoiceFor(sid);
+        return await respondToUser(sid, display, "Voice for this session is now " + voiceLabelFor(sid) + ".");
+      }
+      const r = await postConfig({ sessionID: sid, voice: rest });
+      return await respondToUser(sid, display, r.ok ? "Voice for this session is now " + voiceLabelFor(sid) + "." : "I couldn't set that voice: " + (r.error || "unknown voice") + ".");
+    }
+    if (cmd === "ask") return await runNaturalRequest(rest || raw, sid, display);
+    return await runNaturalRequest(raw, sid, display);
+  }
+
+  async function slashMode(mode, sid, display) {
+    const r = await postConfig({ speakMode: mode === "manual" ? "manual" : "auto" });
+    if (!r.ok) return await respondToUser(sid, display, "I couldn't change the reply mode: " + (r.error || "the daemon isn't reachable") + ".");
+    return await respondToUser(sid, display, mode === "manual" ? "Reply mode is manual. Finished replies get a Play button; calls still speak." : "Reply mode is automatic. Finished replies are summarized aloud.");
+  }
+
+  async function runSlash(kind, input) {
+    const sid = routedSessionId();
+    if (kind === "look") return await slashLook(input, sid);
+    if (kind === "brief") return await slashBrief(input, sid);
+    return await slashLazy(input, sid);
   }
 
   // ---------- animation ----------
@@ -1033,7 +1841,7 @@ export default plugin.defineWindow((ctx) => {
       const bell = 0.35 + 0.65 * Math.sin(Math.PI * x);
       let v;
       if (reduced) {
-        v = phase === "thinking" || phase === "sending" ? 0.3 + 0.18 * Math.sin(x * 7) : 0.45 + 0.3 * Math.sin(x * Math.PI);
+        v = phase === "handling" ? 0.3 + 0.18 * Math.sin(x * 7) : 0.45 + 0.3 * Math.sin(x * Math.PI);
       } else if (phase === "speaking") {
         v = 0.2 + 0.72 * Math.abs(Math.sin(x * 11 + t * 6.4) * Math.cos(x * 4.3 - t * 2.3)) * bell;
       } else if (phase === "listening") {
@@ -1206,8 +2014,8 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function renderSteps(call, accentRaw, COL, t, reduced) {
-    const idx = call.phase === "thinking" ? 1 : call.phase === "speaking" ? 2 : 0;
-    const labels = ["Listen", "Think", "Speak"];
+    const idx = call.phase === "handling" ? 1 : call.phase === "speaking" ? 2 : 0;
+    const labels = ["Listen", "Route", "Speak"];
     const rows = [];
     for (let i = 0; i < labels.length; i++) {
       const on = i === idx;
@@ -1243,30 +2051,23 @@ export default plugin.defineWindow((ctx) => {
     if (call.phase === "listening") {
       if (call.heard && call.draftText.trim() && !reducedMotion()) {
         const remain = Math.max(1, Math.ceil((SILENCE_MS - (now() - call.lastTextAt)) / 1000));
-        return { title: "Listening…", sub: "Got it — pause and I'll send it, or click Send now.", hint: "Auto-send in " + remain + "s", color: RAW.amber };
+        return { title: "Listening…", sub: "Got it — pause and I'll handle it, or click Send now.", hint: "Auto-send in " + remain + "s", color: RAW.amber };
       }
       return {
         title: "Listening…",
-        sub: "Speak naturally — Hex is writing your words.",
-        hint: offline ? "Daemon offline" : "Built-in Hex dictation",
+        sub: call.agentBusy ? "The agent is working — ask me anything or queue another instruction." : "Ask about a session, or tell me what the agent should do.",
+        hint: call.agentBusy ? "Agent working" : offline ? "Daemon offline" : "Lazy mode · Hex dictation",
         color: RAW.amber,
       };
     }
-    if (call.phase === "sending") {
-      return { title: "Sending…", sub: "Handing your words to " + model + "…", hint: "One moment", color: RAW.amber2 };
+    if (call.phase === "handling") {
+      return { title: "Working on it…", sub: "Lazy is answering or queuing your request — the agent is never interrupted.", hint: "One moment", color: RAW.amber2 };
     }
-    if (call.phase === "thinking") {
-      return {
-        title: "Thinking…",
-        sub: offline ? "OpenCode is working on it. Lazy daemon is offline — start it to hear the answer." : model + " is working on it — reading context and running tools.",
-        hint: "Interrupt to talk over it",
-        color: RAW.blue,
-      };
-    }
+    const summary = call.speechKind === "summary";
     return {
-      title: offline ? "Replying…" : "Speaking…",
-      sub: offline ? "Lazy daemon is offline — start it to hear the reply." : "Lazy is reading the reply aloud. Interrupt to cut in.",
-      hint: "Interrupt to talk over it",
+      title: offline ? "Replying…" : summary ? "Agent update…" : "Lazy speaking…",
+      sub: offline ? "Lazy daemon is offline — the agent keeps working." : summary ? "Reading the agent's summary. Interrupt to cut in — it keeps working." : "Answering you. Interrupt to cut in — the agent keeps working.",
+      hint: "Interrupt to talk again",
       color: offline ? RAW.blue : RAW.green,
     };
   }
@@ -1274,7 +2075,7 @@ export default plugin.defineWindow((ctx) => {
   function renderHudChat(call, accentRaw, COL, t, reduced) {
     const nodes = [];
     const live = String(call.draftText || "").trim();
-    const userText = call.phase === "listening" ? live : call.lastUserText || live;
+    const userText = live || call.lastUserText || "";
     if (userText || call.phase === "listening") {
       nodes.push(
         ui.row({ key: "lazy-user-row", justify: "end" }, [
@@ -1291,7 +2092,7 @@ export default plugin.defineWindow((ctx) => {
               borderWidth: 1,
             },
             [
-              ui.text(userText || "Say something — Hex writes it here.", {
+              ui.text(userText || "Say something — ask about a session or give the agent a task.", {
                 key: "lazy-user-text",
                 size: 12.5,
                 lineHeight: 17,
@@ -1305,7 +2106,7 @@ export default plugin.defineWindow((ctx) => {
       );
     }
     const reply = String(call.lastReply || "").trim();
-    if (reply || call.phase === "thinking" || call.phase === "sending") {
+    if (reply || call.phase === "handling") {
       let inner;
       if (reply) {
         inner = ui.text(trimText(reply, 250), {
@@ -1332,7 +2133,7 @@ export default plugin.defineWindow((ctx) => {
         }
         inner = ui.row({ key: "lazy-thinking-row", align: "center", gap: 8 }, [
           ui.row({ key: "lazy-thinking-dots", align: "center", gap: 4 }, dots),
-          ui.text("Working on it…", { key: "lazy-thinking-text", size: 12, color: COL.muted, noWrap: true }),
+          ui.text("Lazy is working on it…", { key: "lazy-thinking-text", size: 12, color: COL.muted, noWrap: true }),
         ]);
       }
       nodes.push(
@@ -1370,7 +2171,7 @@ export default plugin.defineWindow((ctx) => {
     const heights = waveHeights(t, call.phase, call.heard, reduced);
 
     const header = ui.row({ key: "lazy-head", align: "center", gap: 10 }, [
-      renderOrb(t, accentRaw, reduced, 46, "lazy-hud", { calm: call.phase === "thinking" || call.phase === "sending" }),
+      renderOrb(t, accentRaw, reduced, 46, "lazy-hud", { calm: call.phase === "handling" || call.phase === "speaking" }),
       ui.col({ key: "lazy-titles", grow: 1, minW: 0, gap: 1 }, [
         ui.text("LAZY · " + modelShort().toUpperCase(), {
           key: "lazy-eyebrow",
@@ -1418,26 +2219,26 @@ export default plugin.defineWindow((ctx) => {
     }
 
     let actionLabel = "Send now";
-    let actionHelp = "Send what you said right now";
+    let actionHelp = "Send what you said to Lazy right now";
     let actionPrimary = true;
     let actionIcon = "lazy-send";
     let actionDisabled = false;
     let action = function () {
-      return sendNow("hud");
+      return finishUtterance("hud");
     };
-    if (call.phase === "sending") {
-      actionLabel = "Sending…";
-      actionHelp = "Finishing your words and sending";
+    if (call.phase === "handling") {
+      actionLabel = "Working…";
+      actionHelp = "Lazy is working on your request";
       actionPrimary = false;
       actionIcon = "lazy-send";
       actionDisabled = true;
       action = function () {};
-    } else if (call.phase === "thinking" || call.phase === "speaking") {
+    } else if (call.phase === "speaking") {
       actionLabel = "Interrupt";
-      actionHelp = "Stop Lazy and talk over it";
+      actionHelp = "Stop Lazy speaking and listen again — the agent keeps working";
       actionPrimary = false;
       actionIcon = "lazy-stop";
-      action = interruptAndTalk;
+      action = interruptSpeaking;
     }
 
     const controls = ui.row({ key: "lazy-controls", align: "center", gap: 8 }, [
@@ -1459,7 +2260,7 @@ export default plugin.defineWindow((ctx) => {
       actionButton(view, {
         key: "lazy-end",
         label: "End",
-        help: "End the call and stop Lazy speaking",
+        help: "End Lazy mode and stop Lazy speaking — the agent keeps working",
         icon: "lazy-stop",
         labelColor: COL.coralSoft,
         fill: COL.darkFill,
@@ -1603,19 +2404,19 @@ export default plugin.defineWindow((ctx) => {
     return [n, a ? a.id + ":" + (a.completed ? 1 : 0) + ":" + String(a.text || "").length : "", b ? b.id + ":" + String(b.text || "").length : ""].join("|");
   }
 
-  function panelStatus(call, offline) {
+  function panelStatus(call, offline, sid) {
     if (call) {
-      if (call.phase === "listening") return { title: "Listening…", sub: call.heard && call.draftText.trim() ? "Pause to send, or click Send now." : "Speak naturally — Hex writes into the composer.", raw: RAW.amber };
-      if (call.phase === "sending") return { title: "Sending…", sub: "Handing your words to " + modelShort() + "…", raw: RAW.amber2 };
-      if (call.phase === "thinking") return { title: "Thinking…", sub: modelShort() + " is working on it.", raw: RAW.blue };
-      return { title: offline ? "Replying…" : "Speaking…", sub: "Lazy is reading the reply aloud.", raw: RAW.green };
+      if (call.phase === "listening") return { title: "Listening…", sub: call.heard && call.draftText.trim() ? "Pause to send, or click Send now." : call.agentBusy ? "Agent working — ask Lazy or queue another instruction." : "Ask about a session or give the agent an instruction.", raw: RAW.amber };
+      if (call.phase === "handling") return { title: "Working on it…", sub: "Lazy is answering or queuing your request.", raw: RAW.amber2 };
+      return { title: offline ? "Replying…" : call.speechKind === "summary" ? "Agent update…" : "Lazy speaking…", sub: "Interrupt cuts in — the agent keeps working.", raw: RAW.green };
     }
+    if (sessionBusy(sid)) return { title: "Agent working…", sub: "The agent is busy. Start Lazy mode to ask questions or queue another instruction — never interrupted.", raw: RAW.blue };
     if (offline) return { title: "Daemon offline", sub: "Start it with `lazy daemon start` to hear replies.", raw: RAW.coral };
     if (anySpeaking()) {
       const cur = state.health && state.health.current;
       return { title: "Speaking…", sub: cur && cur.source === "manual" ? "Lazy is playing a reply you picked." : "Lazy is reading a reply aloud.", raw: RAW.green };
     }
-    return { title: "Ready", sub: "Talk with your voice or click Play under any reply.", raw: RAW.amber };
+    return { title: "Ready", sub: "Talk with your voice, use /lazy, /look, /brief, or click Play under any reply.", raw: RAW.amber };
   }
 
   function renderPanel(view, props, turns) {
@@ -1627,7 +2428,7 @@ export default plugin.defineWindow((ctx) => {
     const call = state.call && (!sid || state.call.sessionId === sid) ? state.call : null;
     const mode = sessionMode(sid);
     const globalMode = modeGlobal();
-    const status = panelStatus(call, offline);
+    const status = panelStatus(call, offline, sid);
     const accentRaw = status.raw;
     const accent = hex(accentRaw);
     const voice = voiceLabelFor(sid);
@@ -1636,7 +2437,7 @@ export default plugin.defineWindow((ctx) => {
     const heroChildren = [];
     heroChildren.push(
       ui.row({ key: "lazy-panel-head", align: "center", gap: 10 }, [
-        renderOrb(t, accentRaw, reduced, 42, "lazy-panel-orb", { calm: !!call && (call.phase === "thinking" || call.phase === "sending") }),
+        renderOrb(t, accentRaw, reduced, 42, "lazy-panel-orb", { calm: !!call && (call.phase === "handling" || call.phase === "speaking") }),
         ui.col({ key: "lazy-panel-titles", grow: 1, minW: 0, gap: 1 }, [
           ui.row({ key: "lazy-panel-name-row", align: "center", gap: 7 }, [
             ui.text("Lazy", { key: "lazy-panel-name", size: 17, weight: "bold", color: COL.ink, noWrap: true }),
@@ -1664,14 +2465,14 @@ export default plugin.defineWindow((ctx) => {
           key: "lazy-panel-model",
           label: modelTag(),
           aria: "Current model: " + modelName() || "current model",
-          help: "Lazy uses the model selected in the composer for this session.",
+          help: "Lazy writes prompts for this session's model and shows what the agent is doing.",
           icon: "lazy-spark",
           fill: COL.panel2,
           border: COL.lineSoft,
           textColor: COL.muted,
           iconColor: COL.blue,
           onPress: function () {
-            say("Model: " + (modelName() || "current session model"), "Lazy talks through this session's composer, so it always uses the model selected here.");
+            say("Model: " + (modelName() || "current session model"), "Lazy's voice prompts run in this session, so the agent answers with the model selected here.");
           },
         }),
         chipButton(view, {
@@ -1706,9 +2507,9 @@ export default plugin.defineWindow((ctx) => {
       ]),
     );
     // call + mode controls
-    const callLabel = !call ? (state.call ? "Call busy" : "Start call") : call.phase === "listening" ? "Send now" : call.phase === "sending" ? "Sending…" : "Interrupt";
-    const callIcon = !call ? "lazy-mic" : call.phase === "listening" ? "lazy-send" : call.phase === "sending" ? "lazy-send" : "lazy-stop";
-    const callDisabled = !!call && call.phase === "sending";
+    const callLabel = !call ? (state.call ? "Call busy" : sessionBusy(sid) ? "Talk to Lazy" : "Start call") : call.phase === "listening" ? "Send now" : call.phase === "handling" ? "Working…" : "Interrupt";
+    const callIcon = !call ? "lazy-mic" : call.phase === "listening" ? "lazy-send" : call.phase === "handling" ? "lazy-send" : "lazy-stop";
+    const callDisabled = !!call && call.phase === "handling";
     const callColor = callDisabled ? COL.muted : hex("#1a1305");
     const segBtn = function (id, label) {
       const selected = (globalMode === "auto") === (id === "auto");
@@ -1743,7 +2544,7 @@ export default plugin.defineWindow((ctx) => {
         actionButton(view, {
           key: "lazy-panel-call",
           label: callLabel,
-          help: !call ? "Start a hands-free voice call in this session" : call.phase === "listening" ? "Send what you said now" : call.phase === "sending" ? "Sending…" : "Stop Lazy and talk over it",
+          help: !call ? "Start Lazy mode: talk to Lazy hands-free without interrupting the agent" : call.phase === "listening" ? "Send what you said to Lazy now" : call.phase === "handling" ? "Working…" : "Stop Lazy speaking and listen again — the agent keeps working",
           icon: callIcon,
           labelColor: callDisabled ? COL.muted : callColor,
           iconSize: 14,
@@ -1763,7 +2564,7 @@ export default plugin.defineWindow((ctx) => {
           ? actionButton(view, {
               key: "lazy-panel-end",
               label: "End",
-              help: "End the call and stop Lazy speaking",
+              help: "End Lazy mode and stop Lazy speaking — the agent keeps working",
               icon: "lazy-stop",
               labelColor: COL.coralSoft,
               fill: COL.darkFill,
@@ -1822,23 +2623,79 @@ export default plugin.defineWindow((ctx) => {
       return x && (x.role === "user" || x.role === "assistant") && String(x.text || "").trim();
     });
     const trimmed = shown.slice(-PANEL_TURNS);
-    if (!trimmed.length) {
+    if (state.lazyLog.length) {
+      feedChildren.push(ui.text("LAZY CONVERSATION", { key: "lazy-log-head", size: 9, weight: "semibold", tracking: 1.1, color: COL.dim, noWrap: true }));
+      const recentLog = state.lazyLog.slice(-10);
+      for (let li = 0; li < recentLog.length; li++) {
+        const entry = recentLog[li];
+        const isUser = entry.role === "user";
+        const txt = String(entry.text || "").trim();
+        if (!txt) continue;
+        if (isUser) {
+          feedChildren.push(
+            ui.row({ key: "lazy-log-" + li, justify: "end" }, [
+              ui.box(
+                {
+                  key: "lazy-log-bubble-" + li,
+                  maxW: 300,
+                  px: 11,
+                  py: 7,
+                  radius: 13,
+                  corners: [13, 13, 5, 13],
+                  fill: COL.userFill,
+                  border: COL.userBorder,
+                  borderWidth: 1,
+                },
+                [ui.text(trimText(txt, 360), { key: "lazy-log-text-" + li, size: 12.5, lineHeight: 18, color: COL.ink, maxLines: 6, wrap: true })],
+              ),
+            ]),
+          );
+        } else {
+          feedChildren.push(
+            ui.row({ key: "lazy-log-" + li, justify: "start", align: "start", gap: 7 }, [
+              ui.box({ key: "lazy-log-dot-" + li, w: 7, h: 7, radius: 4, fill: hex(accentRaw), mt: 4 }),
+              ui.col({ key: "lazy-log-main-" + li, maxW: 318, gap: 3 }, [
+                ui.box(
+                  {
+                    key: "lazy-log-bubble-" + li,
+                    px: 11,
+                    py: 7,
+                    radius: 13,
+                    corners: [13, 13, 13, 5],
+                    fill: COL.botFill,
+                    border: COL.botBorder,
+                    borderWidth: 1,
+                    gap: 3,
+                  },
+                  [
+                    ui.text("LAZY", { key: "lazy-log-who-" + li, size: 8.5, weight: "semibold", tracking: 1.1, color: COL.dim, noWrap: true }),
+                    ui.text(trimText(txt, 700), { key: "lazy-log-text-" + li, size: 12.5, lineHeight: 18, color: COL.bubbleText, maxLines: 10, wrap: true }),
+                  ],
+                ),
+              ]),
+            ]),
+          );
+        }
+      }
+      if (trimmed.length) feedChildren.push(ui.text("THIS SESSION", { key: "lazy-session-head", size: 9, weight: "semibold", tracking: 1.1, color: COL.dim, noWrap: true }));
+    }
+    if (!trimmed.length && !state.lazyLog.length) {
       feedChildren.push(
         ui.col({ key: "lazy-panel-empty", grow: 1, center: true, gap: 10, py: 26, px: 14 }, [
           renderOrb(t, RAW.amber, reduced, 72, "lazy-panel-empty", { calm: true }),
           ui.text("Talk to this session like Jarvis.", { key: "lazy-empty-title", size: 15, weight: "bold", color: COL.ink, textAlign: "center", wrap: true }),
-          ui.text("Click Start call and speak. Lazy uses built-in Hex dictation, sends with the current model, and reads the reply aloud — with Play buttons when you prefer manual mode.", {
+          ui.text("Click Start call and just talk, or type /lazy, /look or /brief. Lazy answers questions about sessions itself, writes prompts for the agent, queues them without ever interrupting, and reads only a short summary back.", {
             key: "lazy-empty-sub",
             size: 12,
             color: COL.muted,
             lineHeight: 17,
             textAlign: "center",
-            maxLines: 5,
+            maxLines: 6,
             wrap: true,
           }),
         ]),
       );
-    } else {
+    } else if (trimmed.length) {
       for (let i = 0; i < trimmed.length; i++) {
         const turn = trimmed[i];
         const text = String(turn.text || "").trim();
@@ -1928,7 +2785,7 @@ export default plugin.defineWindow((ctx) => {
 
     const footer = ui.row({ key: "lazy-panel-foot", align: "center", gap: 8, justify: "between" }, [
       ui.text("Built-in Hex dictation · local voices · no cloud", { key: "lazy-panel-foot-text", size: 10, color: COL.dim, noWrap: true, truncate: true }),
-      ui.text("Call uses the composer's model", { key: "lazy-panel-foot-model", size: 10, color: COL.dim, noWrap: true }),
+      ui.text("Lazy queues — never interrupts the agent", { key: "lazy-panel-foot-model", size: 10, color: COL.dim, noWrap: true }),
     ]);
 
     const panelChildren = [hero, feed, footer];
@@ -1945,16 +2802,16 @@ export default plugin.defineWindow((ctx) => {
         label: "Call",
         icon: "lazy-mic",
         tone: anySpeaking() ? "warning" : undefined,
-        title: "Start a Lazy voice call — Hex listens, Lazy speaks the reply",
+        title: "Enter Lazy mode — Hex listens, Lazy answers or queues work for the agent without interrupting it",
       };
     }
     if (call.phase === "listening") {
-      return { label: "Send now", icon: "lazy-send", tone: "accent", title: "Send what you said now (or simply pause and it sends itself)" };
+      return { label: "Send now", icon: "lazy-send", tone: "accent", title: "Send what you said to Lazy now (or simply pause and it sends itself)" };
     }
-    if (call.phase === "sending") {
-      return { label: "Sending…", icon: "lazy-send", tone: "accent", title: "Finishing dictation and sending the prompt" };
+    if (call.phase === "handling") {
+      return { label: "Working…", icon: "lazy-orb", tone: "accent", title: "Lazy is answering or queuing your request" };
     }
-    return { label: "Interrupt", icon: "lazy-stop", tone: "warning", title: "Stop Lazy and the current turn, then talk again" };
+    return { label: "Interrupt", icon: "lazy-stop", tone: "warning", title: "Stop Lazy speaking and listen again — the agent keeps working" };
   }
 
   function modePill() {
@@ -2004,19 +2861,32 @@ export default plugin.defineWindow((ctx) => {
       return;
     }
     if (call.phase === "listening") {
-      await sendNow("pill");
+      await finishUtterance("pill");
       return;
     }
-    if (call.phase === "sending") {
-      say("Still sending…", "One moment — the words are on their way.");
+    if (call.phase === "handling") {
+      say("One moment", "Lazy is working on your request.");
       return;
     }
-    await interruptAndTalk();
+    await interruptSpeaking();
   }
 
   async function onVoicePill() {
     const call = state.call;
     if (stopTargetBusy()) {
+      if (call && call.phase === "speaking") {
+        // Stop Lazy's speech and listen again right away (the agent keeps working).
+        try {
+          await callDaemon("/stop", "POST", { sessionID: call.sessionId, reason: "desktop-stop" });
+        } catch (e) {}
+        state.healthSig = "";
+        await refreshHealth();
+        call.speechSeen = false;
+        call.speechDoneAt = 0;
+        resumeListening(call);
+        say("Stopped speaking", "Lazy is quiet and listening again. The agent keeps working.");
+        return;
+      }
       await stopSpeakingFor(call ? call.sessionId : null, false);
       return;
     }
@@ -2076,7 +2946,10 @@ export default plugin.defineWindow((ctx) => {
         call.phase,
         call.sessionId || "",
         call.heard ? 1 : 0,
-        call.turnActive ? 1 : 0,
+        call.agentBusy ? 1 : 0,
+        call.dictationOn ? 1 : 0,
+        call.speechKind || "",
+        call.lastQueued || "",
         (call.draftText || "").length,
         (call.lastReply || "").length,
         (call.lastUserText || "").length,
@@ -2110,7 +2983,7 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddPanel({
     id: "lazy",
     title: "Lazy",
-    description: "Voice copilot — talk, replay replies, switch auto/manual.",
+    description: "Voice copilot — talk, /lazy, /look, /brief, replay replies, switch auto/manual.",
     icon: "lazy-orb",
     order: 20,
     width: 380,
@@ -2126,7 +2999,10 @@ export default plugin.defineWindow((ctx) => {
         tv,
         sid,
         turnsSignature(turns),
-        call ? call.phase + ":" + (call.draftText || "").length + ":" + (call.lastReply || "").length : "idle",
+        call ? call.phase + ":" + (call.draftText || "").length + ":" + (call.lastReply || "").length + ":" + (call.lastAgentText || "").length + ":" + (call.agentBusy ? 1 : 0) + ":" + (call.lastUserText || "").length : "idle",
+        sessionBusy(sid) ? 1 : 0,
+        state.lazyLog.length,
+        state.lazyLog.length ? String(state.lazyLog[state.lazyLog.length - 1].text || "").length : 0,
         modeGlobal(),
         voiceLabelFor(sid),
         state.health ? "on" : "off",
@@ -2160,9 +3036,45 @@ export default plugin.defineWindow((ctx) => {
   });
 
   ctx.AddCommand({
+    id: "jarvis-ask",
+    title: "Lazy: Ask Lazy — question or task (/lazy)",
+    description: "Talk to Lazy: ask about the current session or another one, read the last reply, or give an instruction that Lazy turns into a queued prompt for the agent. Never interrupts the agent.",
+    keywords: "lazy jarvis ask talk question session progress goal queue agent slash",
+    group: "Lazy",
+    slash: { name: "lazy", arguments: true },
+    run: function (input) {
+      return runSlash("lazy", input);
+    },
+  });
+
+  ctx.AddCommand({
+    id: "jarvis-look",
+    title: "Lazy: Look up a session or project (/look)",
+    description: "Summarize the current session or one you name — status, last update, progress signals. Answered locally without touching the agent.",
+    keywords: "lazy jarvis look session project progress status completed summary slash",
+    group: "Lazy",
+    slash: { name: "look", arguments: true },
+    run: function (input) {
+      return runSlash("look", input);
+    },
+  });
+
+  ctx.AddCommand({
+    id: "jarvis-brief",
+    title: "Lazy: Brief the agent — goal or task (/brief)",
+    description: "Lazy writes a structured goal/task prompt (with a 'Summary for Lazy' instruction) and queues it to the current agent. It waits behind current work and never interrupts.",
+    keywords: "lazy jarvis brief goal task do queue agent prompt slash",
+    group: "Lazy",
+    slash: { name: "brief", arguments: true },
+    run: function (input) {
+      return runSlash("brief", input);
+    },
+  });
+
+  ctx.AddCommand({
     id: "call",
-    title: "Lazy: Voice call (start / send now / interrupt)",
-    description: "One button for a Jarvis-style call: built-in Hex dictation listens, Lazy speaks with the current model, and listens again. Click again to send or interrupt.",
+    title: "Lazy: Voice call — Lazy mode (start / send now / interrupt)",
+    description: "One click enters Lazy mode: built-in Hex dictation listens, Lazy answers questions or queues prompts for the agent, summarizes replies, and listens again. The agent is never interrupted.",
     keywords: "lazy voice call talk hands-free hex dictate microphone conversation jarvis",
     group: "Lazy",
     run: function () {
@@ -2174,9 +3086,9 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "end-call",
-    title: "Lazy: End voice call",
-    description: "Hang up: stop dictation, stop Lazy speaking for this session and interrupt the running turn.",
-    keywords: "lazy voice call hang up end stop",
+    title: "Lazy: End Lazy mode (hang up)",
+    description: "Stop listening and stop Lazy speaking for this session. The agent keeps working — End never interrupts it.",
+    keywords: "lazy voice call hang up end stop lazy mode",
     group: "Lazy",
     run: function () {
       task.spawn(function () {
@@ -2247,9 +3159,6 @@ export default plugin.defineWindow((ctx) => {
 
   // ---------- subscriptions & loops ----------
   try {
-    if (Composer.Submitted && Composer.Submitted.Connect) Composer.Submitted.Connect(onSubmitted);
-  } catch (e) {}
-  try {
     if (Composer.TextChanged && Composer.TextChanged.Connect) Composer.TextChanged.Connect(onTextChanged);
   } catch (e) {}
   try {
@@ -2260,6 +3169,9 @@ export default plugin.defineWindow((ctx) => {
   } catch (e) {}
   try {
     if (Timeline && Timeline.Changed && Timeline.Changed.Connect) Timeline.Changed.Connect(refresh);
+  } catch (e) {}
+  try {
+    if (Sessions && Sessions.Changed && Sessions.Changed.Connect) Sessions.Changed.Connect(refresh);
   } catch (e) {}
   try {
     if (App && App.ReducedMotionChanged && App.ReducedMotionChanged.Connect) App.ReducedMotionChanged.Connect(refresh);

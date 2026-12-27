@@ -110,14 +110,14 @@
   }
   var VOICES = ["Piper Amy", "System", "Piper Ryan"];
   var UTTER = [
-    "add a test for the reconnect path and run it",
-    "now explain what changed in one sentence",
-    "also check why the daemon test was flaky",
+    "Lazy, look at the AnyOS project session and tell me how much is completed",
+    "Set a goal to finish the installer UI and run the tests",
+    "Read the full reply",
   ];
   var REPLIES = [
-    "Done — I added the reconnect test and the full suite passes. Every queued reply now plays in order.",
-    "Short version: replies now follow the reply mode, Manual mode shows a Play button, and every call speaks only in its own session.",
-    "Found it. The daemon test needed a longer timeout for Piper; I fixed the test and kept the FIFO order intact.",
+    "AnyOS is idle right now. Last update: the installer boots and networking works; the installer UI is next. Latest checklist: 2 of 3 done.",
+    "Goal queued for the agent. I'll summarize when it's done.",
+    "The agent said: the installer now boots from USB and networking is verified.",
   ];
   var msgSeq = 0;
   var st = {
@@ -151,41 +151,33 @@
       els.live.textContent = "○ idle";
       els.text.textContent = "";
     } else {
-      els.live.textContent = "● in call";
-      els.call.dataset.mode = p === "thinking" || p === "speaking" ? "interrupt" : "active";
-      els.callLabel.textContent = p === "listening" ? "Send now" : p === "sending" ? "Sending…" : "Interrupt";
+      els.live.textContent = "● Lazy mode";
+      els.call.dataset.mode = p === "speaking" ? "interrupt" : "active";
+      els.callLabel.textContent = p === "listening" ? "Send now" : p === "handling" ? "Working…" : "Interrupt";
     }
     // HUD copy
     var accentVar = "amber";
     if (p === "listening") {
       els.title.textContent = "Listening…";
       els.sub.textContent = st.typed
-        ? "Got it — pause and I'll send it, or click Send now."
-        : "Speak naturally — Hex is writing your words.";
-      els.hint.textContent = st.typed ? "Auto-send in " + Math.max(1, Math.ceil(st.countdown / 1000)) + "s" : "Built-in Hex dictation";
+        ? "Got it — pause and I'll handle it, or click Send now."
+        : "Ask about a session, or tell the agent what to do.";
+      els.hint.textContent = st.typed ? "Auto-send in " + Math.max(1, Math.ceil(st.countdown / 1000)) + "s" : "Lazy mode · Hex dictation";
       els.action.textContent = "Send now";
       els.action.disabled = false;
       els.action.className = "hud-btn primary";
-    } else if (p === "sending") {
-      els.title.textContent = "Sending…";
-      els.sub.textContent = "Handing your words to DeepSeek V4.1 Flash…";
+    } else if (p === "handling") {
+      els.title.textContent = "Working on it…";
+      els.sub.textContent = "Lazy is answering or queuing your request — the agent is never interrupted.";
       els.hint.textContent = "One moment";
-      els.action.textContent = "Sending…";
+      els.action.textContent = "Working…";
       els.action.disabled = true;
       els.action.className = "hud-btn";
       accentVar = "amber";
-    } else if (p === "thinking") {
-      els.title.textContent = "Thinking…";
-      els.sub.textContent = "DeepSeek V4.1 Flash is working on it — reading context and running tools.";
-      els.hint.textContent = "Interrupt to talk over it";
-      els.action.textContent = "Interrupt";
-      els.action.disabled = false;
-      els.action.className = "hud-btn";
-      accentVar = "blue";
     } else if (p === "speaking") {
-      els.title.textContent = "Speaking…";
-      els.sub.textContent = "Lazy is reading the reply aloud. Interrupt to cut in.";
-      els.hint.textContent = "Interrupt to talk over it";
+      els.title.textContent = "Lazy speaking…";
+      els.sub.textContent = "Interrupt to cut in — the agent keeps working.";
+      els.hint.textContent = "Interrupt to talk again";
       els.action.textContent = "Interrupt";
       els.action.disabled = false;
       els.action.className = "hud-btn";
@@ -194,7 +186,7 @@
     if (inCall) {
       demo.dataset.accent = accentVar;
       els.timer.textContent = fmt(st.elapsed);
-      var stepIdx = p === "thinking" ? 1 : p === "speaking" ? 2 : 0;
+      var stepIdx = p === "handling" ? 1 : p === "speaking" ? 2 : 0;
       if (els.steps) {
         $$(".hud-step", els.steps).forEach(function (el, i) {
           el.classList.toggle("on", i === stepIdx);
@@ -232,7 +224,7 @@
   /* waveform */
   function waveHeights(t) {
     var out = [];
-    var phase = st.phase, speaking = phase === "speaking" || (!!st.playing && phase !== "listening" && phase !== "thinking" && phase !== "sending");
+    var phase = st.phase, speaking = phase === "speaking" || (!!st.playing && phase !== "listening" && phase !== "handling");
     for (var i = 0; i < BARS; i++) {
       var x = i / (BARS - 1), bell = 0.35 + 0.65 * Math.sin(Math.PI * x), v;
       if (reduced) v = speaking ? 0.48 + 0.3 * Math.sin(x * Math.PI) : 0.3 + 0.22 * Math.sin(x * 8);
@@ -323,7 +315,7 @@
     wrap.appendChild(span);
     wrap.appendChild(row);
     els.chat.appendChild(wrap);
-    while (els.chat.children.length > 3) els.chat.removeChild(els.chat.firstElementChild);
+    while (els.chat.children.length > 2) els.chat.removeChild(els.chat.firstElementChild);
     return id;
   }
   function speakMessage(id, duration, onDone) {
@@ -352,24 +344,19 @@
     st.sent = st.typed;
     st.typed = "";
     els.text.textContent = "";
-    st.phase = "sending";
+    st.phase = "handling";
     refresh();
     clearTimer("phase");
     timers.phase = setTimeout(function () {
-      if (st.phase !== "sending") return;
-      st.phase = "thinking";
-      refresh();
-      timers.phase = setTimeout(function () {
-        if (st.phase !== "thinking") return;
-        var reply = REPLIES[st.replyIdx % REPLIES.length];
-        st.replyIdx++;
-        var id = addReply(reply);
-        st.phase = "speaking";
-        speakMessage(id, 3400, function () {
-          if (st.phase === "speaking") beginListening();
-        });
-      }, 2000);
-    }, 900);
+      if (st.phase !== "handling") return;
+      var reply = REPLIES[st.replyIdx % REPLIES.length];
+      st.replyIdx++;
+      var id = addReply(reply);
+      st.phase = "speaking";
+      speakMessage(id, 3600, function () {
+        if (st.phase === "speaking") beginListening();
+      });
+    }, 1100);
   }
   function startCall() {
     if (st.phase !== "idle") return;
@@ -383,15 +370,15 @@
       if (els.timer) els.timer.textContent = fmt(st.elapsed);
     }, 1000);
     beginListening();
-    toast("Lazy is listening — pause and it sends. Say “Lazy, stop” to hang up.");
+    toast("Lazy mode: ask about a session or give the agent an instruction. Say “Lazy, stop” to hang up.");
   }
   function interruptToListen() {
-    if (st.phase !== "thinking" && st.phase !== "speaking") return;
+    if (st.phase !== "speaking") return;
     clearTimer("phase");
     clearPlayTimer();
     st.playing = "";
     beginListening();
-    toast("Go ahead — Lazy stopped.");
+    toast("Go ahead — the agent keeps working.");
   }
   function endCall() {
     clearCallTimers();
@@ -405,7 +392,7 @@
   function primaryAction() {
     if (st.phase === "idle") startCall();
     else if (st.phase === "listening") sendNow();
-    else if (st.phase === "sending") toast("Still sending — one moment.");
+    else if (st.phase === "handling") toast("Working on it — one moment.");
     else interruptToListen();
   }
 
@@ -417,7 +404,7 @@
   var toggleMode = function () {
     st.mode = st.mode === "auto" ? "manual" : "auto";
     refresh();
-    toast(st.mode === "manual" ? "Reply mode: Manual — press Play under any reply. Calls still speak." : "Reply mode: Auto — replies are read aloud automatically.");
+    toast(st.mode === "manual" ? "Reply mode: Manual — press Play under any reply. Lazy mode still speaks." : "Reply mode: Auto — finished runs are summarized aloud.");
   };
   if (els.mode) els.mode.addEventListener("click", toggleMode);
   if (els.modeChip) els.modeChip.addEventListener("click", toggleMode);
