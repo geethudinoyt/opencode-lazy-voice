@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.2.1 — Fix: Lazy button/pills never appeared in OpenCode Desktop
+
+- **Root cause:** the GUI plugin called `setInterval(animTick, 50)` during setup. OpenCode Desktop's plugin runtime (Rune) does not provide browser/Node timer globals, so setup threw `ReferenceError: setInterval is not defined` after registering contributions, and the host withdrew them — leaving no Call/Auto/Voice pills, no HUD, no Lazy panel and no Lazy commands, even though the server half loaded and `/api/plugin` reported the plugin active. The mocked test host (Node) supplied `setInterval`, which hid the bug.
+- **Fix:** the 20 fps animation loop now runs on the documented cooperative task clock (`task.spawn` + `await task.wait(0.05)`) and stops via `state.disposed` on dispose; `clearInterval` removed.
+- **Guard:** static test asserts `init.ts` contains no `setInterval`/`clearInterval`/`setTimeout`/`clearTimeout` calls and uses `await task.wait(0.05)`.
+- **After updating:** reload **Lazy** in OpenCode Desktop (Settings → Extensions → Plugins → Reload), or fully quit and relaunch Desktop once. The **Call**, reply-mode and voice pills appear above the session composer (inside a session), the **Lazy** side panel opens from the palette command **Lazy: Open Lazy chat**, and `Mod+Alt+L` toggles Lazy mode.
+
 ## 4.2.0 — Full OpenCode control, confirmations, memory, presence
 
 ### New

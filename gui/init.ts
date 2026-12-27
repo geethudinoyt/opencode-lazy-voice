@@ -4178,12 +4178,21 @@ export default plugin.defineWindow((ctx) => {
     }
   } catch (e) {}
 
-  const animTimer = setInterval(animTick, 50);
+  // Animation loop on the host's cooperative task clock. Do NOT use setInterval/setTimeout:
+  // the OpenCode plugin runtime only provides `task.wait` / `task.delay`, and touching a
+  // missing global here used to abort setup before the plugin could show its pills.
+  task.spawn(async function () {
+    while (!state.disposed) {
+      try {
+        animTick();
+      } catch (e) {}
+      await task.wait(0.05);
+    }
+  });
 
   try {
     ctx.Disposing.Connect(function () {
       state.disposed = true;
-      clearInterval(animTimer);
       // Clean up an active call so the daemon doesn't keep forcing that session's speech.
       const call = state.call;
       if (call && call.sessionId) {

@@ -1,6 +1,6 @@
 id = "lazy"
 name = "Lazy"
-version = "4.2.0"
+version = "4.2.1"
 contract = "1.22"
 entry = "init.ts"
 description = "Jarvis-style voice copilot for OpenCode: one Call button, built-in Hex dictation, animated orb + chat HUD, Play buttons in manual mode, auto replies, per-session voices and local speech."

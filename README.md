@@ -197,7 +197,7 @@ Memory lives in the OpenCode plugin Store under `lazy.memory.v2` (`preferredVoic
 
 ## Local HTTP API (`127.0.0.1:47654`)
 
-- `GET /health` → `{ ok, app: "lazy", version: "4.2.0", enabled, speakMode, chimes, callSessionID, speaking, current { id, sessionID, messageID, source, … }, queued, queueSessionIDs, queueMessageIDs, voices, configuredVoice, sessionPrefs, engine, ttsEngine, stt, opencode, recent, … }`
+- `GET /health` → `{ ok, app: "lazy", version: "4.2.1", enabled, speakMode, chimes, callSessionID, speaking, current { id, sessionID, messageID, source, … }, queued, queueSessionIDs, queueMessageIDs, voices, configuredVoice, sessionPrefs, engine, ttsEngine, stt, opencode, recent, … }`
 - `POST /speak` `{ text, sessionID?, messageID?, ordinal?, eventID?, mode?: "queue"|"interrupt"|"session", source?, auto?, force? }` → snapshot + queue; skips: `disabled`, `manual`, `call-active`, `empty`, `duplicate`.
 - `POST /stop` `{ sessionID?, reason? }`, `POST /call` `{ sessionID, active }`, `POST /config` (global or `{ sessionID, …, clear? }`).
 - `POST /chime` `{ kind: "start"|"end"|"notify"|"confirm" }` → `{ ok, kind, played }`.
@@ -228,7 +228,7 @@ cd dist/opencode-lazy-voice; npm pack --dry-run
 
 **Tests: 29 / 29 pass** — 13 sanitizer, 3 bridge normalisers, 2 Hex STT, 8 summariser, 2 GUI plugin (manifest/contract + full mocked-host Lazy mode: local session answers, queued prompts, details, Interrupt, spoken stop, Auto/Manual Play buttons, slash commands, panel; **plus** model switching, Build/Plan switch, panel open/close, memory goals/projects/voice, browse/find/attach, switch/new session, new project via clarification, queue list/remove with confirmation, agent cancel with confirmation, vague-request clarification, chimes, hotkey), 1 isolated daemon E2E (speech queue/stop/dedupe/security/Piper/SAPI/per-session/prefs/FIFO + chime endpoint + `/fs/list`, `/fs/search`, `/fs/mkdir`).
 
-**Verified live:** OpenCode reloads the plugin (id `lazy` active server + GUI); prompt API accepts `delivery: "queue"`; daemon runs v4.2.0 with chimes and fs endpoints; packaged runtime smoke-tested; website QA at 1440/390.
+**Verified live:** OpenCode reloads the plugin (id `lazy` active server + GUI); prompt API accepts `delivery: "queue"`; daemon runs v4.2.1 with chimes and fs endpoints; packaged runtime smoke-tested; website QA at 1440/390.
 
 **Not verified in a real Desktop window:** the running Desktop app was started before the GUI part existed. HUD/panel click-through, `Composer.SetModel/SetAgent/AttachFile`, `Tabs.Open`, and real `Server.RequestAsync` calls to `/api/session` / inbox / interrupt are validated against the plugin API contract, the live HTTP API and a mocked host — not by clicking inside Desktop. Reload/enable **Lazy** in Settings → Extensions → Plugins (or restart Desktop) and report anything that differs.
 
