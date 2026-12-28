@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Lazy — Jarvis-style voice copilot for OpenCode Desktop</title>
-  <meta name="description" content="Lazy turns OpenCode Desktop into a Jarvis-style voice copilot: one Call button enters Lazy mode, built-in Hex dictation listens, Lazy answers session questions locally, writes and queues prompts without ever interrupting the agent, and speaks only a short summary. Slash commands /lazy, /look and /brief included.">
+  <meta name="description" content="Lazy turns OpenCode Desktop into a Jarvis-style voice copilot: one Call button enters Lazy mode, supervised microphone capture listens and local Hex transcribes through Lazy's daemon, Lazy answers session questions locally, writes and queues prompts without ever interrupting the agent, and speaks only a short summary. Slash commands /lazy, /look and /brief included.">
   <meta property="og:title" content="Lazy — Jarvis-style voice copilot for OpenCode Desktop">
   <meta property="og:description" content="One Call button for Lazy mode: local session answers, prompts written and queued with delivery:queue, summary-only speech, Auto/Manual Play buttons, /lazy /look /brief, per-session local voices. No API keys, no cloud.">
   <meta property="og:type" content="website">
@@ -50,7 +50,7 @@
         <div class="hero-copy">
           <p class="eyebrow"><span class="dot"></span>OpenCode Desktop plugin · local-first · MIT</p>
           <h1>Talk to your coding agent like <em>Jarvis.</em></h1>
-          <p class="lead">Lazy turns one <strong>Call</strong> button into <strong>Lazy mode</strong>. OpenCode's built-in <strong>Hex dictation</strong> listens; Lazy answers questions about your sessions, switches <strong>models and Build/Plan modes</strong>, browses and attaches files, opens, switches or creates sessions and projects, and writes proper prompts that are <strong>queued without ever interrupting the agent</strong>. When the agent finishes, Lazy reads back only a <strong>short summary</strong> — and it asks you to <strong>confirm</strong> before anything is cancelled or a queued task is removed.</p>
+          <p class="lead">Lazy turns one <strong>Call</strong> button into <strong>Lazy mode</strong>. OpenCode's supervised <strong>microphone capture</strong> listens and local <strong>Hex</strong> transcribes; Lazy answers questions about your sessions, switches <strong>models and Build/Plan modes</strong>, browses and attaches files, opens, switches or creates sessions and projects, and writes proper prompts that are <strong>queued without ever interrupting the agent</strong>. When the agent finishes, Lazy reads back only a <strong>short summary</strong> — and it asks you to <strong>confirm</strong> before anything is cancelled or a queued task is removed.</p>
           <div class="cta-row">
             <a class="primary-btn" href="#install">Install the plugin</a>
             <a class="secondary-btn" href="#how">See Lazy mode</a>
@@ -64,7 +64,7 @@
             </button>
           </div>
           <ul class="trust-row">
-            <li>Built-in Hex dictation</li>
+            <li>Microphone capture + local Hex</li>
             <li>Never interrupts on its own</li>
             <li>Models · Build/Plan · Files · Sessions</li>
             <li>Hotkey <code>Mod+Alt+L</code></li>
@@ -147,13 +147,13 @@
       <div class="wrap">
         <div class="sec-head reveal">
           <h2>One button. Your lab, hands-free.</h2>
-          <p class="sec-lead">No separate voice app and no second dictation stack. Lazy drives the Hex dictation already built into OpenCode Desktop, routes what you say like a lab assistant, and only speaks the short version back.</p>
+          <p class="sec-lead">No separate voice app and no cloud stack. Lazy captures the microphone through OpenCode's supervised Audio API, transcribes locally with the Hex CLI in its daemon, routes what you say like a lab assistant, and only speaks the short version back.</p>
         </div>
         <ol class="steps reveal">
           <li class="step-card">
             <span class="step-num">01</span>
             <h3>Click <b>Call</b> — Lazy mode</h3>
-            <p>The corner HUD animates in with a pulsing orb, chat bubbles and a live waveform. Built-in Hex dictation starts listening; your own composer draft is kept aside and restored after every utterance. No microphone permission is requested by Lazy itself.</p>
+            <p>The corner HUD animates in with a pulsing orb, chat bubbles and a live waveform. OpenCode's supervised microphone capture starts; when you pause, the WAV goes to Lazy's daemon and local Hex transcribes it. Your own composer draft is never read or changed.</p>
           </li>
           <li class="step-card">
             <span class="step-num">02</span>
@@ -273,7 +273,7 @@
               <tr><th scope="row">Slash commands that always answer</th><td class="hl"><span class="yes">Yes</span> — <code>/lazy</code>, <code>/look</code>, <code>/brief</code></td><td>No</td><td>No</td></tr>
               <tr><th scope="row">Auto + Manual replies with Play button per reply</th><td class="hl"><span class="yes">Yes</span> — Auto speaks summaries; Manual shows Play reply on each reply</td><td>No spoken replies</td><td>Rare — usually auto-only</td></tr>
               <tr><th scope="row">ChatGPT-style side panel + Lazy log</th><td class="hl"><span class="yes">Yes</span> — session turns, Lazy conversation log, model badge, controls</td><td>No</td><td>Sometimes a separate window or web app</td></tr>
-              <tr><th scope="row">Speech recognition</th><td class="hl">OpenCode's built-in <b>Hex</b> dictation</td><td>Hex dictation</td><td>Cloud STT — audio leaves your machine</td></tr>
+              <tr><th scope="row">Speech recognition</th><td class="hl">OpenCode microphone capture → local <b>Hex</b> via Lazy's daemon</td><td>Hex dictation</td><td>Cloud STT — audio leaves your machine</td></tr>
               <tr><th scope="row">Voice output</th><td class="hl">Local Piper neural or Windows SAPI</td><td>None</td><td>Cloud TTS — text and audio leave your machine</td></tr>
               <tr><th scope="row">Uses the session's current model and tools</th><td class="hl"><span class="yes">Yes</span> — prompts run in that session</td><td>Yes (typed prompt)</td><td>Often a separate model with no project tools</td></tr>
               <tr><th scope="row">Queue management &amp; confirmed cancel</th><td class="hl"><span class="yes">Yes</span> — list queue, remove a queued task or interrupt the agent only after a second “confirm”</td><td>Manual inbox only</td><td>No</td></tr>
@@ -318,7 +318,7 @@
             <ul>
               <li><b>No always-on “Hey Lazy” wake word yet.</b> Starting Lazy mode is the hotkey (<code>Mod+Alt+L</code>), the Call pill or a slash command. True background wake-word detection with echo cancellation needs a native audio helper and is not implemented; listening also pauses while Lazy or the agent summary speaks to avoid feedback.</li>
               <li><b>The router is rule-based.</b> Unusual phrasings may be treated as agent instructions; Lazy asks one clarifying question only for clearly vague commands. If a file cannot be attached it says so (files outside the workspace may be refused by OpenCode's <code>AttachFile</code>).</li>
-              <li><b>Needs OpenCode's built-in Hex dictation.</b> If your Desktop build or platform lacks <code>prompt.dictate</code> or Hex is not running, Call shows an error instead of listening.</li>
+              <li><b>Needs OpenCode's Audio capture API and the Hex CLI.</b> 4.2.2+ listens through OpenCode's supervised <code>microphone</code> capture and transcribes locally with <code>hex transcribe</code> via the daemon (package plugins may not call the host's <code>prompt.dictate</code>). If the microphone or Hex is unavailable, Call shows an error instead of listening.</li>
               <li><b>Progress is only quantitative when the reply gives a signal.</b> If the latest reply has no checklist or percentage, Lazy reports status, the last update and counts instead of inventing a number.</li>
               <li><b>Desktop plugin API is experimental.</b> Lazy targets contract 1.22 on OpenCode Desktop 2.6.x; future Desktop releases may need a plugin update.</li>
               <li><b>The 2.2-second pause can end a slow sentence early.</b> A visible countdown warns you; <b>Send now</b> handles it immediately.</li>
@@ -432,7 +432,7 @@ lazy daemon restart</code></pre></div>
         <div class="arch-grid">
           <article class="arch-card reveal">
             <h3>Desktop half <code>gui/init.ts</code></h3>
-            <p>Capabilities <code>network</code> + <code>server-write</code>. Owns the Call / Auto-Manual / Voice pills, the HUD, the Lazy panel and conversation log, the footer Play buttons, the Read aloud menu and the <code>/lazy</code>, <code>/look</code>, <code>/brief</code> slash commands. Only toggles <code>prompt.dictate</code>; never calls <code>prompt.submit</code> or <code>prompt.stop</code>. Agent prompts go to <code>POST /api/session/{id}/prompt</code> with <code>delivery: "queue"</code>.</p>
+            <p>Capabilities <code>network</code> + <code>server-write</code> + <code>microphone</code>. Owns the Call / Auto-Manual / Voice pills, the HUD, the Lazy panel and conversation log, the footer Play buttons, the Read aloud menu and the <code>/lazy</code>, <code>/look</code>, <code>/brief</code> slash commands. Captures the microphone through OpenCode's supervised <code>Audio.StartCaptureAsync</code> and sends WAV to the daemon's <code>/stt</code> (local Hex); never calls <code>prompt.dictate</code>, <code>prompt.submit</code> or <code>prompt.stop</code>. Agent prompts go to <code>POST /api/session/{id}/prompt</code> with <code>delivery: "queue"</code>.</p>
           </article>
           <article class="arch-card reveal">
             <h3>Server half <code>server/index.ts</code></h3>
@@ -458,7 +458,7 @@ lazy daemon restart</code></pre></div>
         <div class="faq reveal">
           <details>
             <summary>Does Lazy record my microphone itself?</summary>
-            <p>No. The Desktop half never requests the <code>microphone</code> capability. Listening is done entirely by OpenCode's built-in Hex dictation; Lazy starts and stops that dictation, watches the composer text, and reacts to the session events. If Hex or dictation is unavailable, Call shows a clear error instead of falling back to another STT.</p>
+            <p>Yes, while Lazy mode is active (and only then). OpenCode hosts the capture through its <code>microphone</code> capability; Lazy sends each utterance's WAV to its loopback daemon, which runs the local <code>hex transcribe</code> CLI. Audio never leaves your machine, the composer draft is never read or changed, and capture is cancelled while Lazy or the agent summary is speaking. If the microphone or Hex is unavailable, Call shows a clear error.</p>
           </details>
           <details>
             <summary>What is the difference between Auto and Manual mode?</summary>
@@ -490,7 +490,7 @@ lazy daemon restart</code></pre></div>
           </details>
           <details>
             <summary>Why is there no “Hey Lazy” wake word?</summary>
-            <p>An always-on wake word with true echo cancellation needs a native helper that owns the microphone continuously — OpenCode's built-in Hex dictation does not expose that, and Lazy deliberately does not open a second microphone stream. Instead there is a global hotkey, <b><code>Mod+Alt+L</code></b> (Ctrl+Alt+L on Windows, Cmd+Option+L on macOS; bindable in Settings → Shortcuts), the Call pill, the panel and the palette command. Inside Lazy mode you can start commands with “Hey Lazy …” or “Lazy, …” and they are understood; listening pauses whenever Lazy or the agent summary speaks (half-duplex) so Lazy never transcribes its own voice. Saying “Lazy, stop” leaves Lazy mode.</p>
+            <p>An always-on wake word with true echo cancellation is not implemented yet: Lazy only captures the microphone while Lazy mode is listening, and pauses capture while it speaks (half-duplex). Instead there is a global hotkey, <b><code>Mod+Alt+L</code></b> (Ctrl+Alt+L on Windows, Cmd+Option+L on macOS; bindable in Settings → Shortcuts), the Call pill, the panel and the palette command. Inside Lazy mode you can start commands with “Hey Lazy …” or “Lazy, …” and they are understood; listening pauses whenever Lazy or the agent summary speaks (half-duplex) so Lazy never transcribes its own voice. Saying “Lazy, stop” leaves Lazy mode.</p>
           </details>
           <details>
             <summary>Can I use it in any project folder, and what starts the daemon?</summary>

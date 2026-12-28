@@ -1,8 +1,8 @@
 # Lazy — Jarvis-style voice copilot for OpenCode Desktop
 
-Lazy turns OpenCode Desktop into a hands-free lab assistant **inside the app you already use**. One click on **Call** (or the hotkey **`Mod+Alt+L`**) enters **Lazy mode**: OpenCode's built-in **Hex dictation** listens, Lazy answers questions about your sessions itself, takes direct control of OpenCode when you ask (models, agent modes, files, sessions, projects, panels, queue), writes structured prompts for the agent and **queues them without ever interrupting the agent on its own**, then reads back only a short summary.
+Lazy turns OpenCode Desktop into a hands-free lab assistant **inside the app you already use**. One click on **Call** (or the hotkey **`Mod+Alt+L`**) enters **Lazy mode**: OpenCode's supervised **microphone capture** listens and **Hex** transcribes locally through Lazy's daemon, Lazy answers questions about your sessions itself, takes direct control of OpenCode when you ask (models, agent modes, files, sessions, projects, panels, queue), writes structured prompts for the agent and **queues them without ever interrupting the agent on its own**, then reads back only a short summary.
 
-- **Lazy mode** — built on OpenCode's built-in Hex dictation (`prompt.dictate`). Lazy never opens the microphone itself. Your own composer draft is preserved and restored after every utterance.
+- **Lazy mode** — built on OpenCode's public `Audio.StartCaptureAsync` microphone capture (`microphone` capability) and local Hex transcription via the daemon `/stt` endpoint. Lazy never calls the host's `prompt.dictate` command (OpenCode denies it to package plugins) and **never reads or writes your composer draft** while listening.
 - **Direct control of OpenCode** (voice or `/lazy`):
   - **Models:** “Switch to Claude Sonnet model”, “Use the GPT-5.2 model”, “List models”, `/lazy model DeepSeek`, `/lazy models`.
   - **Agent mode:** “Plan mode”, “Build mode”, “Switch to explore agent”, “What mode am I in”, `/lazy plan|build|general|explore`, `/lazy agent <name>`.
@@ -46,11 +46,13 @@ opencode plugin add github:geethudinoyt/opencode-lazy-voice
 
 In this checkout the CLI is `node bin/voice.mjs …`; `npm run install-tool` registers the plugin and installs a `lazy` shim.
 
-Then in OpenCode Desktop open **Settings → Extensions → Plugins**, enable/reload **Lazy** (approve `network` and `server-write`), or restart Desktop once if it is not listed. The hotkey can be changed in **Settings → Shortcuts**.
+Then in OpenCode Desktop open **Settings → Extensions → Plugins**, enable/reload **Lazy** (approve `network`, `server-write` and `microphone`), or restart Desktop once if it is not listed. The hotkey can be changed in **Settings → Shortcuts**.
+
+**If the Call pill does nothing:** you are probably on 4.2.0/4.2.1, where Call tried the host's `prompt.dictate` command, which OpenCode denies to package plugins. 4.2.2+ captures the microphone itself. Reload Lazy, approve the new microphone permission, then click **Call** inside a session. The HUD appears immediately (`Listening to you…`); speak and pause for about 2 seconds, and Lazy transcribes locally with Hex.
 
 **Upgrading:** Lazy copies the old `config.json` into `%LOCALAPPDATA%\lazy` and reuses the old Piper folder through a directory junction. `LAZY_*` env vars are used (old `OPENCODE_VOICE_*` accepted). The legacy browser Switchboard (`ui/`, `ui-demos/`) was removed.
 
-**Requirements:** OpenCode Desktop 2.6.x with working Hex dictation (`prompt.dictate`), Node.js 18+ on PATH. Windows SAPI works out of the box; Piper is optional; macOS/Linux voices are much less tested.
+**Requirements:** OpenCode Desktop 2.6.x (contract 1.22+ with `Audio.StartCaptureAsync`), Hex CLI on PATH for local transcription (`hex transcribe`), Node.js 18+ on PATH. Windows SAPI works out of the box; Piper is optional; macOS/Linux voices are much less tested. Allow microphone access for OpenCode in Windows privacy settings.
 
 ---
 
@@ -68,14 +70,14 @@ Then in OpenCode Desktop open **Settings → Extensions → Plugins**, enable/re
 
 | Phase | Colour | What happens | Controls |
 |---|---|---|---|
-| **Listening to you…** | amber | Hex dictation writes your words live into the HUD; your composer draft is kept aside. While the agent works the HUD shows *Agent working* and Lazy keeps listening. | Pause to handle, or **Send now**. **End**. “Lazy, stop”. |
-| **Working on it…** | amber-orange | Lazy stops dictation, captures the final words, restores your draft and routes the request (local answer, control action, clarification, confirmation or queued agent prompt). | — |
-| **Lazy speaking… / Agent update…** | green | Lazy speaks its own short answer/ack, or the agent's one-line summary. Dictation pauses only while speech plays. | **Interrupt** / **Stop voice** stops Lazy and listens again. |
-| **Listening to you…** again | amber | As soon as Lazy's speech queue is empty (+0.5 s grace), dictation restarts. | Keep talking. |
+| **Listening to you…** | amber | Supervised microphone capture is recording; the HUD waveform and countdown react to voice activity. Your composer draft is never touched. While the agent works the HUD shows *Agent working* and Lazy keeps listening. | Pause for ~2 s, or **Send now**. **End**. “Lazy, stop”. |
+| **Working on it…** | amber-orange | Lazy stops capture, sends the WAV to the daemon (`POST /stt`, local Hex), gets the transcript and routes it (local answer, control action, clarification, confirmation or queued agent prompt). | — |
+| **Lazy speaking… / Agent update…** | green | Lazy speaks its own short answer/ack, or the agent's one-line summary. Microphone capture is cancelled only while speech plays. | **Interrupt** / **Stop voice** stops Lazy and listens again. |
+| **Listening to you…** again | amber | As soon as Lazy's speech queue is empty (+0.5 s grace), a fresh capture starts. | Keep talking. |
 
 **Never interrupts on its own:** Lazy never calls `prompt.stop` or steers automatically. **Interrupt** / **Stop voice** / **End** / switching sessions / “Lazy, stop” only affect Lazy. The agent keeps working. Interrupting the running agent requires “cancel the agent” → **“confirm cancel”**; removing a queued item requires “remove the last queued task” → **“confirm”**. Anything else backs out. 60 s without speech ends Lazy mode. Switching sessions ends Lazy mode (but voice “switch to … session” moves Lazy mode to the new session).
 
-**Echo-safe listening:** dictation is paused while Lazy or the agent summary is speaking, so the microphone never transcribes Lazy's own voice. **There is no always-on “Hey Lazy” background wake word / hardware echo cancellation yet** — OpenCode's built-in Hex dictation does not expose continuous audio capture, and Lazy does not open a second microphone stream. Use the **hotkey `Mod+Alt+L`**, the Call pill, the panel or slash commands to start Lazy mode; inside Lazy mode “Hey Lazy …” works as a prefix.
+**Echo-safe listening:** the capture is cancelled (audio discarded) whenever Lazy or the agent summary is speaking and restarted after the speech queue drains, so Lazy does not transcribe its own voice (half-duplex; no hardware echo cancellation). **There is no always-on “Hey Lazy” background wake word yet** — the microphone is only captured while Lazy mode is active and speaking has stopped. Use the **hotkey `Mod+Alt+L`**, the Call pill, the panel or slash commands to start Lazy mode; inside Lazy mode “Hey Lazy …” works as a prefix. A 22-second utterance is transcribed automatically, and 60 seconds with no speech ends Lazy mode.
 
 ### What you can say (examples)
 
@@ -113,8 +115,9 @@ Then in OpenCode Desktop open **Settings → Extensions → Plugins**, enable/re
 
 ```
 OpenCode Desktop window
-└─ Lazy — gui/init.ts (capabilities: network, server-write)
-     ├─ Lazy mode: Hex dictation → routeUtterance() → deterministic router + clarifications/confirmations
+└─ Lazy — gui/init.ts (capabilities: network, server-write, microphone)
+     ├─ Lazy mode: Audio.StartCaptureAsync (WAV 16 kHz mono) → silence detection → daemon POST /stt (Hex CLI)
+     │     → routeUtterance() → deterministic router + clarifications/confirmations
      │     ├─ local answers: session status/progress, details, memory, help/control
      │     ├─ OpenCode control: Composer.SetModel / SetAgent / AttachFile, Tabs.Open, Layout panels,
      │     │     Server.RequestAsync POST /api/session, GET/DELETE inbox, POST interrupt (confirmed only),
@@ -124,8 +127,10 @@ OpenCode Desktop window
      │     slash commands /lazy /look /brief, menu Lazy: Read aloud, hotkey Mod+Alt+L on call
      └─ polls daemon /health + listens to Server.OnEvent("session."), Sessions.Changed, Timeline.Changed
 
+OpenCode Desktop host
+└─ Audio service: supervised microphone capture (StartCaptureAsync / Level / StopAsync / Cancel)
+
 OpenCode server
-├─ built-in Hex dictation: only prompt.dictate is toggled by Lazy
 └─ Lazy server plugin — server/index.ts (id: lazy, TUI /lazyctl, imports lib/summarize.mjs)
      ├─ collects session.text.ended parts per session
      ├─ session.execution.succeeded → summarizeForSpeech(parts) → POST /speak { text, auto: true, summary: true }
@@ -246,7 +251,8 @@ cd dist/opencode-lazy-voice; npm pack --dry-run
 |---|---|
 | No pills / Lazy panel / slash commands | Settings → Extensions → Plugins → enable/Reload **Lazy** (approve `network` + `server-write`) or restart Desktop. |
 | Hotkey does nothing | Default is `Mod+Alt+L`; check Settings → Shortcuts for a conflict or rebind it. |
-| “Voice call can't start” | Hex dictation unavailable — make sure Hex is running and dictation works. |
+| “Voice call can't start” | Microphone capture unavailable: approve the plugin's `microphone` capability on reload, connect a microphone, and allow OpenCode microphone access in Windows privacy settings. If it starts but says “Dictation stopped”, make sure `hex` is on PATH (`hex --version`). |
+| Call pill visible but clicking did nothing | On 4.2.0/4.2.1 the click was denied at `prompt.dictate`. Update to 4.2.2+, Reload Lazy and approve microphone. |
 | “I couldn't switch to … mode” | That agent isn't selectable in this composer; try build or plan. |
 | “I couldn't find a model matching …” | Say “list models” and use a name/provider from the catalog. |
 | Attach fails | Use a path inside the current workspace or a folder you can browse; external paths may be refused by `AttachFile`. |
