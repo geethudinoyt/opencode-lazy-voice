@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.2.2 — Fix: Call button did nothing (own microphone capture instead of denied prompt.dictate)
+
+- **Root cause of the static Call button:** the Call pill *was* loaded and clickable, but its click handler called `Commands.Run("prompt.dictate")`. OpenCode Desktop's plugin host denies host commands to package/user plugins (`Commands.Run: plugin may only run its own commands, allowlisted non-destructive UI commands, or (with server-write) session-mutating commands`), so the handler threw before any HUD, toast, chime or daemon call. The Dev probe (`--plugin-dir`) did not reproduce the denial, and the mocked test returned `true` for any command.
+- **Fix — Lazy now owns its listening loop with public plugin APIs:**
+  - `plugin.toml` declares `capabilities = ["network", "server-write", "microphone"]`. Reloading asks once to approve the new microphone permission.
+  - Call starts `Audio.StartCaptureAsync({ format: "wav", channels: 1, sampleRate: 16000, maxSeconds: 30 })` (OpenCode's supervised capture, verified working on this machine) and watches `handle.Level` (normalized RMS) for voice activity.
+  - After speech then 2.2 s of silence (or **Send now**, or a 22 s max utterance), capture stops and the WAV is POSTed (base64) to the daemon's existing `/stt` endpoint, which transcribes locally with `hex transcribe`. The transcript goes through the same router. Empty/no-speech results resume listening.
+  - **The composer draft is never read or written during Lazy mode.** HUD shows voice activity ("Got it — pause and I'll handle it…"), wave and countdown from the last voice activity; listening pauses by cancelling capture whenever Lazy or the agent summary speaks, and resumes with a fresh capture after.
+  - No `Commands.Run("prompt.dictate")` anywhere; static test asserts it.
+- **Tests:** mock host now provides `Audio.StartCaptureAsync` (level signal, stop/cancel) and `/stt`; `voiceUtterance` drives mic activity + silence instead of composer text. 29/29 pass.
+- **Real-host check:** isolated `opencode-desktop --plugin-dir D:\games\roh\plugin\gui --plugin-index` loads `lazy 4.2.2 (contract 1.22, Dev, On)` with panel, 10 commands, 2 slots and no errors. `Audio.StartCaptureAsync` probe in the real host returned a capture handle.
+- **After updating:** click **Reload** for Lazy in Settings → Extensions → Plugins and approve the microphone capability if prompted (or fully restart Desktop once). Then click **Call** in a session.
+
 ## 4.2.1 — Fix: Lazy button/pills never appeared in OpenCode Desktop
 
 - **Root cause:** `ctx.AddPanel({ ..., mobile: "tab" })` used the wrong shape for `PanelMobileView`. The real OpenCode Desktop host rejected setup with `PanelSpec: invalid type: string "tab", expected struct PanelMobileView` (verified with `opencode-desktop --plugin-dir` / `--plugin-index`, where the plugin showed state **Failed**). Because setup aborted at the panel registration, the host withdrew the pills, HUD, commands and slash commands too — the server half still loaded and `/api/plugin` reported the plugin active, so the missing button looked mysterious. Our mocked test host accepted any value for `mobile` and hid the bug.

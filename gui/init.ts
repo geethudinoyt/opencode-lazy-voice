@@ -35,6 +35,8 @@ const MIN_LISTEN_MS = 650; // never auto-send in the first moments of listening
 const IDLE_SILENCE_END_MS = 60000; // listening with no words at all → leave Lazy mode
 const WAVE_BARS = 28;
 const PANEL_TURNS = 40;
+const VOICE_LEVEL_MIN = 0.035; // normalized RMS above which Lazy treats mic input as speech
+const MAX_CAPTURE_MS = 22000; // transcribe a long continuous utterance instead of recording forever
 
 const RAW = {
   amber: "#ffb454",
@@ -125,6 +127,10 @@ export default plugin.defineWindow((ctx) => {
   let Tabs = null;
   let Models = null;
   let StoreSvc = null;
+  let Audio = null;
+  try {
+    Audio = ctx.GetService("Audio");
+  } catch (e) {}
   try {
     Layout = ctx.GetService("Layout");
   } catch (e) {}
@@ -239,13 +245,13 @@ export default plugin.defineWindow((ctx) => {
   }
 
   // ---------- daemon REST ----------
-  async function callDaemon(path, method, body) {
+  async function callDaemon(path, method, body, timeoutSec) {
     try {
       const res = await Http.FetchAsync({
         url: base + path,
         method: method || "GET",
         json: body === undefined ? undefined : body,
-        timeout: 8,
+        timeout: timeoutSec || 8,
       });
       if (!res) return { ok: false, error: "No response", data: null };
       const data = res.json !== undefined ? res.json : undefined;
@@ -1062,13 +1068,7 @@ export default plugin.defineWindow((ctx) => {
     if (!call) return;
     if (state.call === call) state.call = null;
     refresh();
-    if (call.dictationOn) {
-      try {
-        Commands.Run("prompt.dictate");
-      } catch (e) {}
-      call.dictationOn = false;
-    }
-    if ((call.phase === "listening" || call.phase === "handling") && safeText() !== call.baseText) setComposerText(call.baseText);
+    await endCapture(call, true);
     try {
       await callDaemon("/stop", "POST", call.sessionId ? { sessionID: call.sessionId, reason: "session-switch" } : { reason: "session-switch" });
     } catch (e) {}
@@ -2180,13 +2180,18 @@ export default plugin.defineWindow((ctx) => {
       phase: "listening", // listening | handling | speaking
       startedAt: now(),
       phaseAt: now(),
-      lastTextAt: now(),
-      baseText: "",
-      lastSeenText: "",
       draftText: "",
       heard: false,
       pendingText: "",
-      dictationOn: false,
+      dictationOn: false, // true while microphone capture is active
+      captureHandle: null,
+      captureRecording: false,
+      captureGen: 0,
+      captureStartedAt: 0,
+      level: 0,
+      lastVoiceAt: 0,
+      speechStartAt: 0,
+      finishing: false,
       agentBusy: false,
       lastUserText: "",
       lastReply: "",
@@ -2205,46 +2210,157 @@ export default plugin.defineWindow((ctx) => {
     refresh();
   }
 
+  // ---------- microphone capture (OpenCode Audio service + local Hex via daemon /stt) ----------
+  // Package plugins may not call the host's prompt.dictate command, so Lazy uses the public,
+  // supervised microphone capture API (capability "microphone") and transcribes each utterance
+  // locally through the daemon's /stt endpoint (Hex CLI). The composer draft is never touched.
+  const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function encodeBase64(u8) {
+    let out = "";
+    const len = u8.length;
+    for (let i = 0; i < len; i += 3) {
+      const b0 = u8[i];
+      const b1 = i + 1 < len ? u8[i + 1] : 0;
+      const b2 = i + 2 < len ? u8[i + 2] : 0;
+      out += B64_CHARS.charAt(b0 >> 2);
+      out += B64_CHARS.charAt(((b0 & 3) << 4) | (b1 >> 4));
+      out += i + 1 < len ? B64_CHARS.charAt(((b1 & 15) << 2) | (b2 >> 6)) : "=";
+      out += i + 2 < len ? B64_CHARS.charAt(b2 & 63) : "=";
+    }
+    return out;
+  }
+  function toBytes(x) {
+    if (!x) return null;
+    if (x instanceof Uint8Array) return x;
+    try {
+      if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(x)) return new Uint8Array(x.buffer, x.byteOffset || 0, x.byteLength || x.length || 0);
+      if (Array.isArray(x)) return Uint8Array.from(x);
+      if (typeof x.length === "number") {
+        const a = new Uint8Array(x.length);
+        for (let i = 0; i < x.length; i++) a[i] = Number(x[i]) & 255;
+        return a;
+      }
+    } catch (e) {}
+    return null;
+  }
+  function captureAvailable() {
+    return !!(Audio && typeof Audio.StartCaptureAsync === "function");
+  }
+  async function startCapture(call) {
+    if (!call || state.call !== call) return false;
+    if (!captureAvailable()) return false;
+    call.captureGen = (call.captureGen || 0) + 1;
+    const gen = call.captureGen;
+    let handle = null;
+    try {
+      handle = await Audio.StartCaptureAsync({ format: "wav", channels: 1, sampleRate: 16000, maxSeconds: 30 });
+    } catch (e) {
+      handle = null;
+    }
+    if (!handle) return false;
+    if (state.call !== call || call.captureGen !== gen || call.phase !== "listening") {
+      try {
+        handle.Cancel();
+      } catch (e) {}
+      return false;
+    }
+    call.captureHandle = handle;
+    call.captureRecording = true;
+    call.dictationOn = true;
+    call.captureStartedAt = now();
+    call.lastVoiceAt = 0;
+    call.speechStartAt = 0;
+    call.level = 0;
+    try {
+      if (handle.Level && typeof handle.Level.Connect === "function") {
+        handle.Level.Connect(function (level) {
+          onCaptureLevel(call, gen, level);
+        });
+      }
+    } catch (e) {}
+    refresh();
+    return true;
+  }
+  function onCaptureLevel(call, gen, rawLevel) {
+    if (!call || state.call !== call || call.captureGen !== gen || !call.captureRecording || call.phase !== "listening") return;
+    const lvl = Number(rawLevel) || 0;
+    call.level = lvl;
+    if (lvl >= VOICE_LEVEL_MIN) {
+      call.lastVoiceAt = now();
+      if (!call.heard) {
+        call.heard = true;
+        call.speechStartAt = call.lastVoiceAt;
+        refresh();
+      }
+    }
+  }
+  async function endCapture(call, discard) {
+    if (!call) return null;
+    const handle = call.captureHandle;
+    call.captureHandle = null;
+    call.captureRecording = false;
+    call.dictationOn = false;
+    call.captureGen = (call.captureGen || 0) + 1;
+    call.level = 0;
+    if (!handle) return null;
+    if (discard) {
+      try {
+        handle.Cancel();
+      } catch (e) {}
+      return null;
+    }
+    try {
+      const bytes = await handle.StopAsync();
+      return toBytes(bytes);
+    } catch (e) {
+      return null;
+    }
+  }
+  async function transcribeAudio(bytes) {
+    if (!bytes || !bytes.length) return { ok: true, text: "" };
+    const r = await callDaemon("/stt", "POST", { audioBase64: encodeBase64(bytes), format: "wav" }, 45);
+    if (r.ok && r.data && r.data.ok) return { ok: true, text: String(r.data.text || "").trim() };
+    return { ok: false, text: "", error: (r.data && r.data.error) || r.error || "transcription failed" };
+  }
+
   function armListening(call) {
     call.phase = "listening";
     call.phaseAt = now();
-    call.lastTextAt = now();
-    call.baseText = safeText();
-    call.lastSeenText = call.baseText;
     call.draftText = "";
     call.heard = false;
+    call.level = 0;
+    call.lastVoiceAt = 0;
+    call.speechStartAt = 0;
+    call.finishing = false;
+    call.pendingText = "";
     call.speechSeen = false;
     call.speechDoneAt = 0;
     refresh();
   }
 
   function pauseDictation(call) {
-    if (!call || !call.dictationOn) return;
-    try {
-      Commands.Run("prompt.dictate"); // stop dictation; words land in the draft and are never auto-sent
-    } catch (e) {}
+    if (!call) return;
+    const handle = call.captureHandle;
+    call.captureHandle = null;
+    call.captureRecording = false;
     call.dictationOn = false;
-  }
-  function resumeDictation(call) {
-    if (!call) return false;
-    if (call.dictationOn) return true;
-    let ok = false;
-    try {
-      ok = Commands.Run("prompt.dictate");
-    } catch (e) {}
-    if (!ok) return false;
-    call.dictationOn = true;
-    return true;
+    call.captureGen = (call.captureGen || 0) + 1;
+    call.level = 0;
+    if (handle) {
+      try {
+        handle.Cancel();
+      } catch (e) {}
+    }
   }
 
-  function syncDraft(call, raw) {
-    const r = String(raw == null ? "" : raw);
-    if (r === call.lastSeenText) return false;
-    call.lastSeenText = r;
-    call.draftText = extractDictated(r, call.baseText);
-    call.lastTextAt = now();
-    if (call.draftText.trim()) call.heard = true;
-    return true;
+  async function resumeCaptureOrEnd(call) {
+    if (!call || state.call !== call) return;
+    const ok = await startCapture(call);
+    if (ok || state.call !== call) return;
+    warn("Listening stopped", "Lazy couldn't restart the microphone, so Lazy mode ended. The agent keeps working.");
+    state.call = null;
+    refresh();
+    await setCallState(call.sessionId, false);
   }
 
   async function startCall(props) {
@@ -2257,20 +2373,26 @@ export default plugin.defineWindow((ctx) => {
       } catch (e) {}
     }
     const directory = props && props.directory ? String(props.directory) : "";
+    if (!captureAvailable()) {
+      warn("Voice call can't start", "Microphone capture isn't available in this OpenCode window. Update OpenCode Desktop and enable the Lazy plugin's microphone permission.");
+      return;
+    }
     // Only stop this session's own speech — other sessions keep playing undisturbed.
     if (sessionId) {
       const sp = speechFor(sessionId);
       if (sp.speakingHere || sp.queuedHere) await stopSpeakingFor(sessionId, true);
     }
-    const ok = Commands.Run("prompt.dictate");
+    const next = newCall(sessionId, directory);
+    state.call = next;
+    next.agentBusy = sessionBusy(sessionId);
+    armListening(next);
+    const ok = await startCapture(next);
     if (!ok) {
-      warn("Voice call can't start", "OpenCode's built-in Hex dictation is unavailable. Check that Hex is running and dictation is enabled.");
+      if (state.call === next) state.call = null;
+      refresh();
+      warn("Voice call can't start", "Lazy couldn't start the microphone. Check that a microphone is connected and that Windows microphone access is allowed for OpenCode.");
       return;
     }
-    state.call = newCall(sessionId, directory);
-    state.call.dictationOn = true;
-    state.call.agentBusy = sessionBusy(sessionId);
-    armListening(state.call);
     await setCallState(sessionId, true);
     await applyPreferredVoice(sessionId);
     await refreshHealth();
@@ -2285,15 +2407,8 @@ export default plugin.defineWindow((ctx) => {
     if (!call) return;
     state.call = null;
     refresh();
-    // Stop the built-in dictation if this call turned it on.
-    if (call.dictationOn) {
-      try {
-        Commands.Run("prompt.dictate");
-      } catch (e) {}
-      call.dictationOn = false;
-    }
-    // Restore the composer to the user's own draft (voice words are never left behind).
-    if ((call.phase === "listening" || call.phase === "handling") && safeText() !== call.baseText) setComposerText(call.baseText);
+    // Stop microphone capture and discard any half-heard audio. The composer draft was never touched.
+    await endCapture(call, true);
     // Stop only this session's Lazy speech. Never call prompt.stop: the agent keeps working.
     try {
       await callDaemon("/stop", "POST", call.sessionId ? { sessionID: call.sessionId, reason: "call-ended" } : { reason: "call-ended" });
@@ -2343,15 +2458,11 @@ export default plugin.defineWindow((ctx) => {
 
   function pauseListeningForAgent(call, kind) {
     if (!call || call.phase !== "listening") return false;
-    const stashed = extractDictated(safeText(), call.baseText).trim();
-    if (stashed) {
-      call.pendingText = stashed;
-      setComposerText(call.baseText);
-      call.lastSeenText = call.baseText;
-      call.draftText = "";
-      call.heard = false;
-    }
+    // Discard whatever was half-heard so Lazy's own speech/agent summary is never transcribed.
     pauseDictation(call);
+    call.draftText = "";
+    call.heard = false;
+    call.pendingText = "";
     call.speechKind = kind || "summary";
     call.speechSeen = false;
     call.speechAt = now();
@@ -2363,54 +2474,53 @@ export default plugin.defineWindow((ctx) => {
 
   function resumeListening(call) {
     if (state.call !== call || call.phase === "listening" || call.phase === "handling") return;
-    if (call.pendingText) {
-      const p = call.pendingText;
-      call.pendingText = "";
-      call.phase = "listening";
-      task.spawn(function () {
-        return finishUtterance("pending", p);
-      });
-      return;
-    }
-    if (!resumeDictation(call)) {
-      warn("Dictation stopped", "OpenCode's Hex dictation didn't restart, so the call ended. The agent keeps working.");
-      state.call = null;
-      task.spawn(function () {
-        return setCallState(call.sessionId, false);
-      });
-      refresh();
-      return;
-    }
     armListening(call);
+    task.spawn(function () {
+      return resumeCaptureOrEnd(call);
+    });
+  }
+
+  async function resumeAfterEmpty(call) {
+    if (!call || state.call !== call) return;
+    armListening(call);
+    await resumeCaptureOrEnd(call);
   }
 
   async function finishUtterance(source, overrideText) {
     const call = state.call;
-    if (!call || call.phase !== "listening") return;
+    if (!call || call.phase !== "listening" || call.finishing) return;
     const hasOverride = typeof overrideText === "string";
-    let transcript = (hasOverride ? overrideText : extractDictated(safeText(), call.baseText)).trim();
-    if (!hasOverride && !transcript) {
-      say("Nothing heard yet", "Lazy didn't catch any words — still listening.");
-      return;
-    }
+    let transcript = hasOverride ? String(overrideText || "").trim() : "";
+    call.finishing = true;
     call.phase = "handling";
     call.phaseAt = now();
     refresh();
     if (!hasOverride) {
-      // Stop Hex dictation so the final words land, then capture them before clearing.
-      pauseDictation(call);
-      await task.wait(DICTATION_STOP_MS / 1000);
-      const finalText = extractDictated(safeText(), call.baseText).trim();
-      if (finalText) transcript = finalText;
+      // Stop the microphone capture, send the WAV to the local daemon (Hex CLI), and use its text.
+      const audio = await endCapture(call, false);
+      if (state.call !== call) return;
+      if (!audio || !audio.length) {
+        call.finishing = false;
+        await resumeAfterEmpty(call);
+        return;
+      }
+      const stt = await transcribeAudio(audio);
+      if (state.call !== call) return;
+      call.finishing = false;
+      if (!stt.ok) {
+        warn("Dictation stopped", "Lazy couldn't transcribe your speech (" + (stt.error || "Hex unavailable") + "). Resuming listening.");
+        await resumeAfterEmpty(call);
+        return;
+      }
+      transcript = stt.text;
     }
-    setComposerText(call.baseText);
-    call.lastSeenText = call.baseText;
+    call.finishing = false;
     call.draftText = "";
     call.heard = false;
     call.pendingText = "";
     if (!transcript) {
-      say("Nothing heard yet", "Lazy didn't catch any words.");
-      resumeListening(call);
+      say("Nothing heard yet", "Lazy didn't catch any words - still listening.");
+      await resumeAfterEmpty(call);
       return;
     }
     call.lastUserText = transcript;
@@ -2474,11 +2584,8 @@ export default plugin.defineWindow((ctx) => {
   }
 
   // ---------- host signals ----------
-  function onTextChanged(text) {
-    const call = state.call;
-    if (!call || call.phase !== "listening") return;
-    if (syncDraft(call, text)) refresh();
-  }
+  // Lazy no longer reads or writes the composer while listening; the user's draft stays theirs.
+  function onTextChanged() {}
 
   function onServerEvent(ev) {
     if (!ev) return;
@@ -2552,11 +2659,21 @@ export default plugin.defineWindow((ctx) => {
         call.speechDoneAt = 0;
         return;
       }
-      // Poll is also a backup for TextChanged while Hex streams words into the composer.
-      const text = safeText();
-      if (syncDraft(call, text) && call.draftText.trim()) refresh();
-      if (call.heard && call.draftText.trim().length > 0 && t - call.phaseAt >= MIN_LISTEN_MS && t - call.lastTextAt >= SILENCE_MS) {
+      // Finish the utterance once the voice has been quiet for SILENCE_MS (never before MIN_LISTEN_MS).
+      if (call.heard && call.captureRecording && call.lastVoiceAt && t - call.phaseAt >= MIN_LISTEN_MS && t - call.lastVoiceAt >= SILENCE_MS) {
         await finishUtterance("silence");
+        return;
+      }
+      // Safety: transcribe a very long continuous utterance instead of recording forever.
+      if (call.captureRecording && call.captureStartedAt && t - call.captureStartedAt >= MAX_CAPTURE_MS) {
+        if (call.heard) {
+          await finishUtterance("max");
+        } else {
+          // Quiet for a whole capture window: rotate the buffer without resetting the idle timer.
+          pauseDictation(call);
+          call.captureStartedAt = 0;
+          await startCapture(call);
+        }
         return;
       }
       if (!call.heard && t - call.phaseAt >= IDLE_SILENCE_END_MS) {
@@ -3031,8 +3148,8 @@ export default plugin.defineWindow((ctx) => {
     const offline = !state.health;
     const model = modelShort();
     if (call.phase === "listening") {
-      if (call.heard && call.draftText.trim() && !reducedMotion()) {
-        const remain = Math.max(1, Math.ceil((SILENCE_MS - (now() - call.lastTextAt)) / 1000));
+      if (call.heard && !reducedMotion()) {
+        const remain = Math.max(1, Math.ceil((SILENCE_MS - (now() - call.lastVoiceAt)) / 1000));
         return { title: "Listening to you…", sub: "Got it — pause and I'll handle it, or click Send now.", hint: "Auto-send in " + remain + "s", color: RAW.amber };
       }
       const waiting = state.pendingDialog
@@ -3393,7 +3510,7 @@ export default plugin.defineWindow((ctx) => {
 
   function panelStatus(call, offline, sid) {
     if (call) {
-      if (call.phase === "listening") return { title: "Listening to you…", sub: call.heard && call.draftText.trim() ? "Pause to send, or click Send now." : call.agentBusy ? "Agent working — ask Lazy or queue another instruction." : "Ask about a session, or ask Lazy to switch models, modes, files or sessions.", raw: RAW.amber };
+      if (call.phase === "listening") return { title: "Listening to you…", sub: call.heard ? "Pause to send, or click Send now." : call.agentBusy ? "Agent working — ask Lazy or queue another instruction." : "Ask about a session, or ask Lazy to switch models, modes, files or sessions.", raw: RAW.amber };
       if (call.phase === "handling") return { title: "Working on it…", sub: "Lazy is answering or queuing your request.", raw: RAW.amber2 };
       return { title: offline ? "Replying…" : call.speechKind === "summary" ? "Agent update…" : "Lazy speaking…", sub: "Interrupt cuts in — the agent keeps working.", raw: RAW.green };
     }
